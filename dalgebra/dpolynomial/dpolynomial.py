@@ -45,9 +45,10 @@ r'''
 
 import logging
 
+from functools import wraps
 from itertools import product
 
-from sage.arith.misc import GCD, falling_factorial
+from sage.arith.misc import GCD
 from sage.calculus.functional import diff
 from sage.categories.category import Category
 from sage.categories.monoids import Monoids
@@ -59,12 +60,10 @@ from sage.misc.cachefunc import cached_method
 from sage.misc.latex import latex
 from sage.misc.misc_c import prod
 from sage.modules.free_module_element import vector
-from sage.rings.ideal import Ideal_generic
 from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
 from sage.rings.polynomial.infinite_polynomial_ring import InfinitePolynomialRing, InfinitePolynomialGen, InfinitePolynomialRing_dense, InfinitePolynomialRing_sparse
 from sage.rings.infinity import Infinity as oo
 from sage.rings.integer_ring import ZZ
-from sage.rings.rational_field import QQ
 from sage.rings.ring import Ring
 from sage.sets.family import LazyFamily
 from sage.structure.element import Element, Matrix
@@ -75,13 +74,45 @@ from sage.symbolic.ring import SR
 
 from typing import Collection
 
-from ..dring import DRings, DFractionField, AdditiveMap, DifferentialRing, DifferenceRing
+from ..dring import DRings, DFractionField, DFractionFieldElement, AdditiveMap, RingHomomorphism, DerivationMap, SkewMap, DifferentialRing, DifferenceRing
 from .dmonoids import DMonomialMonoid, DMonomialGen, DMonomial, IndexBijection
 
 
 logger = logging.getLogger(__name__)
 _DRings = DRings.__classcall__(DRings)
 _Sets = Sets.__classcall__(Sets)
+
+
+## Decorators for methods in this module
+## METHODS WITH A RANKING FUNCTION
+def ranked_method(method):
+    r'''
+        Decorator for method that require a ranking function. It sets up the standard behavior of arguments and checks for
+        the ranking.
+
+        ::NO EXAMPLE::
+    '''
+    @wraps(method)
+    def wrapped(self, *args,
+                ranking : RankingFunction = None,
+                ordering: list[DMonomialGen] | tuple[DMonomialGen] = None, order_operators: (list | tuple)[int] = None, ttype: str = "orderly", **kwds
+    ):
+        r'''Wrapped method for ranked methods (::NO EXAMPLE::)'''
+        ## Checking argument ``self``
+        ranked = self.parent() if isinstance(self, DPolynomial) else self
+
+        if not isinstance(ranked, DPolynomialRing_Monoid):
+            raise TypeError(f"Ranked method {method.__name__} called from unknown class {type(self)}")
+
+        ## Checking argument ``ranking``
+        if ranking is None:
+            ranking = ranked.ranking(ordering, order_operators, ttype)
+
+        if ranking.parent() != ranked:
+            raise ValueError(f"Ranking function {ranking} is not compatible with the parent ring {self}")
+
+        return method(self, *args, ranking=ranking, **kwds)
+    return wrapped
 
 
 ## Factories for all structures
@@ -161,6 +192,7 @@ def DifferencePolynomialRing(base, *names : str, **kwds) -> DPolynomialRing_Mono
         raise TypeError("The base ring must be a difference ring")
     return DPolynomialRing(base, *names, **kwds)
 
+
 class DPolynomial(Element):
     r'''
         Class for a DPolynomial.
@@ -188,23 +220,23 @@ class DPolynomial(Element):
     ###################################################################################
     ### Property methods
     ###################################################################################
-    def is_zero(self) -> bool: 
+    def is_zero(self) -> bool:
         r'''Checker for the zero element -> nothing on the _content. (::NO EXAMPLE::)'''
         return len(self._content) == 0
 
-    def is_term(self) -> bool: 
+    def is_term(self) -> bool:
         r'''Checker for terms -> elements with just one monomial. (::NO EXAMPLE::)'''
         return len(self._content) == 1
 
-    def is_monomial(self) -> bool: 
+    def is_monomial(self) -> bool:
         r'''Checker for monomials -> just one monomial and coefficient 1. (::NO EXAMPLE::)'''
         return self.is_term() and self.coefficients()[0] == self.parent().base().one()
 
-    def is_variable(self) -> bool: 
+    def is_variable(self) -> bool:
         r'''Checker for variable -> just one monomial that is a variable. (::NO EXAMPLE::)'''
         return self.is_monomial() and next(iter(self._content)).is_variable()
 
-    def is_unit(self) -> bool: 
+    def is_unit(self) -> bool:
         r'''Checker for an element to be a unit (i.e., has degree 0). (::NO EXAMPLE::)'''
         return (not self.is_zero()) and self.degree() == 0
 
@@ -237,9 +269,9 @@ class DPolynomial(Element):
 
     def factor(self) -> Factorization:
         r'''
-            Factorization of a d-polynomial. 
-            
-            This method uses factorization of multivariate polynomials and, then, casts back the factorization to 
+            Factorization of a d-polynomial.
+
+            This method uses factorization of multivariate polynomials and, then, casts back the factorization to
             the d-structure of the d-polynomials.
 
             ::NO EXAMPLE::
@@ -250,21 +282,21 @@ class DPolynomial(Element):
     def content(self) -> Element:
         r'''Method to compute the content of a d-polynomial. (::NO EXAMPLE::)'''
         return self.parent().base()(GCD(self.coefficients()))
-    
+
     def common_term(self) -> DPolynomial:
         r'''
             Method to compute the common term of all monomials appearing in a d-polynomial.
 
             This method computes the gcd of all the monomials (as part of a monoid) appearing in the d-polynomial.
             The case of the zero polynomial return the zero element again (as a special case).
-        
+
             ::NO EXAMPLE::
 
             TODO (unassigned): Add examples to this method.
         '''
         if self.is_zero():
             return self.parent().zero()
-        
+
         mons = self.monomials()
         basic_mon = self.parent()(GCD(mons[0], mons[1:])) # common monomials
         return self.content()*basic_mon
@@ -279,7 +311,7 @@ class DPolynomial(Element):
             mon = GCD(self.monomials()[0], other.monomials()[0])
             coeff = GCD(self.coefficients()[0], other.coefficients()[0])
             return coeff*self.parent()(mon)
-        
+
         basic = GCD(self.common_term(), other.common_term())
         if basic.degree() == 0: # the common term is a constant
             try:
@@ -344,7 +376,7 @@ class DPolynomial(Element):
             return tuple([self._content[m] for m in self.monomials()])
         else:
             return tuple([self.coefficient_full(m).constant_coefficient(*gens) for m in self.monomials(*gens)])
-        
+
     def coefficient_dict(self, *gens: DMonomialGen) -> dict[DMonomial, Element]:
         r'''
             Method to get the dictionary of monomials and coefficients for ``self``.
@@ -389,10 +421,10 @@ class DPolynomial(Element):
 
     def coefficient_full(self, monomial: DMonomial) -> DPolynomial:
         r'''
-            Getter for the polynomial of all the elements for which ``monomial`` is part of the monomial 
-            
+            Getter for the polynomial of all the elements for which ``monomial`` is part of the monomial
+
             ::NO EXAMPLE::
-            
+
             TODO (unassigned): Improve documentation and add examples to this method
         '''
         if isinstance(monomial, DPolynomial):
@@ -712,14 +744,14 @@ class DPolynomial(Element):
 
     def degree(self, x=None) -> int:
         r'''
-            Degree method for d-polynomials. 
+            Degree method for d-polynomials.
 
-            This method computes the general degree of a d-polynomial or, in case a variable is given, the degree of this variable is 
+            This method computes the general degree of a d-polynomial or, in case a variable is given, the degree of this variable is
             returned. The variable given is not a :class:`DPolynomialGen` but a :class:`DPolynomial`.
 
             ::NO EXAMPLE::
 
-            TODO (unassigned): Add examples to this method        
+            TODO (unassigned): Add examples to this method
         '''
         if self.is_zero(): # Special case when the polynomial is zero
             return -oo
@@ -733,10 +765,10 @@ class DPolynomial(Element):
         return max(m.degree(next(iter(x._content))) for m in self._content)
 
     @cached_method
-    def variables(self) -> tuple[DPolynomial]: 
+    def variables(self) -> tuple[DPolynomial]:
         r'''
-            Get variables appearing in a polynomial (i.e., monomials of degree 1) 
-            
+            Get variables appearing in a polynomial (i.e., monomials of degree 1)
+
             ::NO EXAMPLE::
 
             TODO (unassigned): Add examples to this method
@@ -765,19 +797,42 @@ class DPolynomial(Element):
     ## Operation as polynomial
     ###################################################################################
     @cached_method
-    def as_polynomial(self) -> Element:
+    def as_polynomial(self, *, as_sage: bool = False) -> Element:
         r'''Method to get a polynomial for this d-polynomial (i.e., removing the infinite variable and the d-structure) (::NO EXAMPLE::)'''
-        return self.parent().as_polynomials(self)[0]
+        return self.parent().as_polynomials(self, as_sage=as_sage)[0]
 
     def as_linear_operator(self) -> Element:
         r'''Method to get a linear operator for this d-polynomial (::NO EXAMPLE::)'''
         return self.parent().as_linear_operator(self)
 
+    def is_squarefree(self, v: DPolynomial) -> bool:
+        r'''
+            Method to check whether a d-polynomial is squarefree when regarded as a polynomial w.r.t. one of its variables.
+
+            This method takes a variable (as a d-polynomial) and then considers ``self`` as a polynomial w.r.t. that variable.
+            Then we know a polynomial is squarefree if it has no double root in the algebraic closure, i.e., all factors has degree 1.
+
+            This method goes down to an implementation in SageMath to check this property.
+
+            ::NO EXAMPLE::
+        '''
+        v = self.parent()(v)
+        if not v.is_variable():
+            raise ValueError("The variable must be a variable of the ring")
+
+        poly, v = self.parent().as_polynomials(self, v, as_sage=True)
+        poly = poly.polynomial(v)
+        base = poly.parent().base()
+        if not base.is_field():
+            poly = poly.parent().change_ring(base.fraction_field())(poly)
+
+        return poly.is_squarefree()
+
     ####################################################################################
     ### Algebra_With_Basis methods
     ####################################################################################
     def monomial_coefficients(self, copy: bool = True) -> dict[DMonomial, Element]:
-        r'''Overriden method from Algebra_With_Basis (::NO EXAMPLE::)'''
+        r'''Overridden method from Algebra_With_Basis (::NO EXAMPLE::)'''
         return dict(zip(self.monomials(), self.coefficients())) if copy else self._content
 
     ###################################################################################
@@ -830,7 +885,7 @@ class DPolynomial(Element):
             if any(not mon.divides(m) for m in self.monomials()):
                 raise ValueError("Division not possible: some monomial does not divide the divisor")
             return self.parent().element_class(self.parent(), {m / mon : c//coef for (m,c) in self._content.items()})
-        
+
         as_ipoly = self.to_sage() // other.to_sage()
         return self.parent()(as_ipoly)
 
@@ -886,8 +941,8 @@ class DPolynomial(Element):
         r'''
             Method to determine the `denominator` of a d-polynomial.
 
-            This method computes a common denominator for all the coefficients appearing in the d-polynomial. 
-            In this way, we can write ``self`` as the quotient between a "nice" element (usually in the original domain) 
+            This method computes a common denominator for all the coefficients appearing in the d-polynomial.
+            In this way, we can write ``self`` as the quotient between a "nice" element (usually in the original domain)
             and a common denominator.
 
             ::NO EXAMPLE::
@@ -896,7 +951,7 @@ class DPolynomial(Element):
         '''
         coefficients = self.coefficients()
         if len(coefficients) == 0:
-            return 0
+            return self.parent().one()
         else:
             return coefficients[0].lcm_denominators(*coefficients[1:])
 
@@ -942,9 +997,9 @@ class DPolynomial(Element):
     ###################################################################################
     def eval_coefficients(self, *args, **kwds):
         r'''
-            Method to evaluate the coefficients of a d-polynomial. 
+            Method to evaluate the coefficients of a d-polynomial.
 
-            Given a set of values in a usual __call__ format, this method evaluates _only_ the coefficients of the d-polynomial, generating a new 
+            Given a set of values in a usual __call__ format, this method evaluates _only_ the coefficients of the d-polynomial, generating a new
             d-polynomial whose coefficients live in the evaluated ring of coefficients.
 
             ::NO EXAMPLE::
@@ -1039,13 +1094,13 @@ class DPolynomial(Element):
             H2 = self.sym_power(power//2, gen)
 
             ngen = gen.variable_name()
-            return H1(**{ngen: H2})
+            return H1.dot(H2, gen=gen)
 
     def dot(self, other: DPolynomial, gen: DMonomialGen = None) -> DPolynomial:
         r'''
             Method that represents the functional composition with other d-polynomial.
 
-            A classical interpretation of a d-polynomial is the action of a d-operator over a certain function. This 
+            A classical interpretation of a d-polynomial is the action of a d-operator over a certain function. This
             method computes the multiplication (as operator) of two d-polynomials when we interpret the same generator
             (given by `gen`) as the variable of the function. In this way, we can compute the composition of two d-polynomials as operators.
 
@@ -1066,7 +1121,7 @@ class DPolynomial(Element):
         else:
             raise TypeError("Incorrect generator for Lie bracket")
 
-        return self(**{name_gen: other})
+        return self.parent().eval(self, {name_gen: other}, inner=True)
 
     def dot_div_right(self, other: DPolynomial, gen: DMonomialGen = None) -> tuple[DPolynomial, DPolynomial]:
         r'''
@@ -1165,13 +1220,13 @@ class DPolynomial(Element):
         variable = self.parent()(variable)
         if not variable.is_variable():
             raise ValueError(f"Requested partial derivative w.r.t. something that is not a variable")
-        
+
         parent_sage = self.parent().to_sage()
         self_sage = self.to_sage().polynomial()
         var_sage = variable.to_sage().polynomial()
 
         return self.parent()(parent_sage(self_sage.derivative(self_sage.parent()(var_sage))))
-    
+
     def reduce_algebraic(self, polynomials) -> DPolynomial:
         r'''
             Method that tries to reduce the coefficients of the polynomial using algebraic relations
@@ -1199,7 +1254,7 @@ class DPolynomial(Element):
             Method to compute the Sylvester `k`-matrix for two operator polynomials.
 
             See :func:`~.dpolynomial.DPolynomialRing_Monoid.sylvester_matrix` for further information.
-            
+
             ::NO EXAMPLE::
         '''
         return self.parent().sylvester_matrix(self, other, gen, k)
@@ -1293,37 +1348,37 @@ class DPolynomial(Element):
     ###################################################################################
     ### Ranking methods
     ###################################################################################
+    @ranked_method
     def monic(self, ranking: RankingFunction = None):
         r'''Method to get the monic polynomial w.r.t. a ranking (::NO EXAMPLE::)'''
-        ranking = self.parent().ranking() if ranking is None else ranking
         return ranking.monic(self)
 
+    @ranked_method
     def leader(self, ranking: RankingFunction = None):
         r'''
             Gets the leader of ``self`` w.r.t. a ranking (::NO EXAMPLE::).
         '''
-        ranking = self.parent().ranking() if ranking is None else ranking
         return ranking.leader(self)
 
+    @ranked_method
     def rank(self, ranking: RankingFunction = None):
         r'''
             Gets the rank of ``self`` w.r.t. a ranking (::NO EXAMPLE::).
         '''
-        ranking = self.parent().ranking() if ranking is None else ranking
         return ranking.rank(self)
 
+    @ranked_method
     def initial(self, ranking: RankingFunction = None):
         r'''
             Gets the leader of ``self`` w.r.t. a ranking (::NO EXAMPLE::).
         '''
-        ranking = self.parent().ranking() if ranking is None else ranking
         return ranking.initial(self)
 
+    @ranked_method
     def separant(self, ranking: RankingFunction = None):
         r'''
             Gets the leader of ``self`` w.r.t. a ranking (::NO EXAMPLE::).
         '''
-        ranking = self.parent().ranking() if ranking is None else ranking
         return ranking.separant(self)
 
     ### Some aliases
@@ -1789,9 +1844,9 @@ class DPolynomialRing_Monoid(Parent):
         operator to extend the ring::
 
             sage: R.<y> = DifferencePolynomialRing(QQ['x']); x = R.base().gens()[0]; R
-            Ring of operator polynomials in (y) over Difference Ring [[Univariate Polynomial Ring in x over Rational Field], (Id,)]
+            Ring of operator polynomials in (y) over Difference Ring [[Univariate Polynomial Ring in x over Rational Field], (Identity endomorphism of Univariate Polynomial Ring in x over Rational Field,)]
             sage: S.<a,b> = DifferencePolynomialRing(ZZ); S
-            Ring of operator polynomials in (a, b) over Difference Ring [[Integer Ring], (Id,)]
+            Ring of operator polynomials in (a, b) over Difference Ring [[Integer Ring], (Identity endomorphism of Integer Ring,)]
 
         And after this code we can start creating polynomials using the generators ``y``, ``a`` and ``b`` and, then
         compute their ``shift`` or ``difference`` as we did with the derivation::
@@ -1825,6 +1880,41 @@ class DPolynomialRing_Monoid(Parent):
             sage: T.difference(x^2*z[1]^2 - z[2]*z[1])
             -z_2*z_3 + (x^2 + 2*x + 1)*z_2^2
 
+        The final type of operators that are allowed in this class are skew-derivations. These operators satisfy a
+        skew-Leibniz rule, where `\delta(ab) = \delta(a)b + \sigma(a)\delta(b)` for a given homomorphism `\sigma`.
+        When `\sigma` is the identity, we recover the usual derivation. Otherwise, the skew derivation is always
+        an operator of the form `\delta = \alpha(\sigma - \Id)` for a given `\alpha` in the base ring. So, in particular,
+        we can rewrite the skew-Leibniz rule as follows:
+
+        .. MATH::
+
+            \delta(ab) = \left(\frac{\delta(a)}{\alpha} + a\right)\delta(b) + \delta(a)b = \frac{\delta(a)\delta(b)}{\alpha} + a\delta(b) + \delta(a)b.
+
+        This type of operators can also be inherited by :class:`DPolynomialRing_Monoid` and we can create d-variables w.r.t.
+        these operations::
+
+            sage: R.<x,y> = QQ[] # base ring
+            sage: DR = DRing(R, [(x,0), (x, x^2 - y^2)], types=["skew"]) # we create a base skew-derivation ring
+            sage: DR.operators()[0].factor() # shows the value of `\alpha` in the skew-derivation
+            x + y
+            sage: S.<u,v> = DPolynomialRing(DR.fraction_field()) # we allow fractions
+            sage: S
+            Ring of operator polynomials in (u, v) over Fraction Field of Ring [[Multivariate Polynomial Ring in x, y over Rational Field], ((x + y)*([x |--> x, y |--> x] - id),)]
+            sage: u[0].skew()
+            u_1
+            sage: u[0].skew(times=10)
+            u_10
+            sage: (u[0]*v[0]).skew() == u[0]*v[1] + u[1]*v[0] + (1/(x + y))*u[1]*v[1]
+            True
+            sage: L = x*u[2] + v[0]*u[1] - y*u[0]
+            sage: P = (x-y)*u[1] + v[0]*u[0]
+            sage: P.skew() == (y^2 - x^2 + v[1]/(x+y) + v[0])*u[1] + v[1]*u[0]
+            True
+            sage: P.skew(times=2) == v[2]*u[0] + ((x^3 + x^2*y - x*y^2 - y^3) + (3*x+y)/(2*x*(x+y))*v[2] + (3*x+y)/(2*x)*v[1])*u[1] + (v[2]/(2*x*(x+y)) + v[1]*(3*x+y)/(2*x*(x+y)) + v[0])*u[2]
+            True
+            sage: L.dot(P, u) == x*P.skew(times=2) + v[0]*P.skew() - y*P
+            True
+
         One of the main features of the category :class:`dalgebra.dring.DRings` is that
         several operators can be included in the ring. This class of operator rings also have such feature,
         extending all operators at once.
@@ -1836,7 +1926,9 @@ class DPolynomialRing_Monoid(Parent):
             sage: dx, dy = R.derivation_module().gens() # creating derivations
             sage: s = R.Hom(R)([x+1,y-1]) # creating the shift operator
             sage: dsR = DifferenceRing(DifferentialRing(R, dx, dy), s); dsR
-            Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (d/dx, d/dy, Hom({x: x + 1, y: y - 1}))]
+            Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (d/dx, d/dy, Ring endomorphism of Multivariate Polynomial Ring in x, y over Rational Field
+              Defn: x |--> x + 1
+                    y |--> y - 1)]
 
         We can see that these three operators all commute::
 
@@ -1847,7 +1939,9 @@ class DPolynomialRing_Monoid(Parent):
 
             sage: OR.<u,v> = DPolynomialRing(dsR); OR
             Ring of operator polynomials in (u, v) over Ring [[Multivariate Polynomial Ring in
-            x, y over Rational Field], (d/dx, d/dy, Hom({x: x + 1, y: y - 1}))]
+            x, y over Rational Field], (d/dx, d/dy, Ring endomorphism of Multivariate Polynomial Ring in x, y over Rational Field
+              Defn: x |--> x + 1
+                    y |--> y - 1)]
 
         When we have several operators, we can create elements on the variables in two ways:
 
@@ -1874,7 +1968,7 @@ class DPolynomialRing_Monoid(Parent):
     '''
     Element = DPolynomial
 
-    def _set_categories(self, base : Parent, category=None) -> list[Category]: 
+    def _set_categories(self, base : Parent, category=None) -> list[Category]:
         r'''Set the appropriate categories for a DPolynomialRing (::NO EXAMPLE::)'''
         return [_DRings, Monoids.Algebras(base)] + ([category] if category is not None else [])
 
@@ -1890,13 +1984,13 @@ class DPolynomialRing_Monoid(Parent):
         ## Setting the inner variables of the ring
         super().__init__(base, category=tuple(self._set_categories(base, category)))
 
+        self.__monoids = DMonomialMonoid(base.operators(), *names)
+        self.__gens = tuple(DPolynomialGen(self, name, index=i) for (i,name) in enumerate(names))
+        self.__cache : dict[dict[DPolynomial, DPolynomial]] = dict()
         self.__operators : tuple[AdditiveMap] = tuple([
             self._create_operator(operation, ttype)
             for operation, ttype in enumerate(self.base().operator_types())
         ])
-        self.__monoids = DMonomialMonoid(len(self.__operators), *names)
-        self.__gens = tuple(DPolynomialGen(self, name, index=i) for (i,name) in enumerate(names))
-        self.__cache : list[dict[DPolynomial, DPolynomial]] = [dict() for _ in range(len(self.__operators))]
         self.__cache_ranking : dict[tuple[tuple[DPolynomial], str], RankingFunction] = dict()
         self.__fraction_field : DFractionField = None
         self.__CACHED_EVALUATION_MORPHISM = dict()
@@ -1997,6 +2091,18 @@ class DPolynomialRing_Monoid(Parent):
     def ngens(self) -> int:
         r'''Get the number of generators of ``self``. (::NO EXAMPLE::)'''
         return self.monoids().ngens()
+
+    def zero(self) -> DPolynomial:
+        r'''Element creation method for zero (::NO EXAMPLE::)'''
+        return self.element_class(self, {})  # zero polynomial
+
+    def one(self) -> DPolynomial:
+        r'''Element creation method for one (::NO EXAMPLE::)'''
+        return self.element_class(self, {self.monoids().one(): self.base().one()})  # one polynomial
+
+    def _an_element_(self) -> DPolynomial:
+        r'''Element creation method (to avoid possible errors) (::NO EXAMPLE::)'''
+        return self.one()
 
     ################################################################################
     ### RINGS METHODS (from Rings.ParentMethods)
@@ -2318,20 +2424,20 @@ class DPolynomialRing_Monoid(Parent):
             self.__fraction_field = DFractionField(self)
         return self.__fraction_field
 
-    def get_evaluation_morphism(self, images: dict) -> Morphism:
-        r'''Get an evaluation morphism for the d-variables with the given values. It ensures unicity on the structure and cached results. (::NO EXAMPLE::)'''
+    def get_evaluation_morphism(self, images: dict, inner: bool = False) -> Morphism:
+        r'''Get an evaluation morphism for the d-variables with the given values. It ensures uniqueness on the structure and cached results. (::NO EXAMPLE::)'''
         if len(images) == 0:
             return self.hom(self) #identity morphism
 
-        key = tuple(sorted(images.items()))
+        key = tuple(sorted(images.items())) + (inner,)
         if key not in self.__CACHED_EVALUATION_MORPHISM:
-            codomain, morphism = EvaluationMorphism_DPolynomial.decide_codomain(self, images)
+            codomain, morphism = (self, self.coerce_map_from(self)) if inner else EvaluationMorphism_DPolynomial.decide_codomain(self, images)
             self.__CACHED_EVALUATION_MORPHISM[key] = EvaluationMorphism_DPolynomial(self, codomain, images, domain_to_codomain=morphism)
         return self.__CACHED_EVALUATION_MORPHISM[key]
 
-    def eval(self, element: DPolynomial, dic : dict[str, Element]) -> Element:
+    def eval(self, element: DPolynomial, dic : dict[str, Element], inner: bool = False) -> Element:
         r'''Evaluate the given element at the values given in ``dic``. (::NO EXAMPLE::)'''
-        key = (element, tuple(sorted(dic.items())))
+        key = (element, tuple(sorted(dic.items())), inner)
         if key not in self.__CACHED_EVALUATIONS:
             ###########################################################
             ## Evaluating coefficients first
@@ -2348,8 +2454,8 @@ class DPolynomialRing_Monoid(Parent):
             if len(inner_kwds) > 0: # Evaluating coefficients -> this forces everything to remain in the same base ring
                 return element.eval_coefficients(**inner_kwds)(**dic)
 
-            ev_morph = self.get_evaluation_morphism(dic)
-            self.__CACHED_EVALUATION_MORPHISM[key] = ev_morph(self)
+            ev_morph = self.get_evaluation_morphism(dic, inner=inner)
+            self.__CACHED_EVALUATION_MORPHISM[key] = ev_morph(element)
 
         return self.__CACHED_EVALUATION_MORPHISM[key]
 
@@ -2362,7 +2468,10 @@ class DPolynomialRing_Monoid(Parent):
             return True
         return super().__contains__(x)
 
-    ## Other magic methods
+    def __hash__(self) -> int:
+        r'''Magic method to hash ``self``. (::NO EXAMPLE::)'''
+        return hash((self.base(), self.variable_names()))
+
     def __repr__(self):
         r'''Magic method to display ``self``. (::NO EXAMPLE::)'''
         return f"Ring of operator polynomials in ({', '.join(self.variable_names())}) over {self.base()}"
@@ -2462,7 +2571,7 @@ class DPolynomialRing_Monoid(Parent):
         r'''DRing method to get a list of operator types (::NO EXAMPLE::)'''
         return self.base().operator_types()
 
-    def _create_operator(self, operation: int, ttype: str) -> AdditiveMap:
+    def _create_operator(self, operation: int | AdditiveMap, ttype: str) -> AdditiveMap:
         r'''
             Method to create a map on the ring of polynomials from an operator on the base ring.
 
@@ -2471,7 +2580,11 @@ class DPolynomialRing_Monoid(Parent):
 
             ::NO EXAMPLE::
         '''
-        operator : AdditiveMap = self.base().operators()[operation]
+        operator : AdditiveMap = self.base().operators()[operation] if not isinstance(operation, AdditiveMap) else operation
+        if operation not in self.__cache:
+            logger.warning(f"Creating new cache for operator {operation} of type {ttype}")
+            self.__cache[operation] = dict()
+
         if ttype == "homomorphism":
             def __extended_homomorphism(element : DPolynomial) -> DPolynomial:
                 r'''Auxiliary method for the extended homomorphism from the base ring to the whole ring of polynomials. (::NO EXAMPLE::)'''
@@ -2487,7 +2600,7 @@ class DPolynomialRing_Monoid(Parent):
                     )
 
                 return self.__cache[operation][element]
-            func = __extended_homomorphism
+            new_operator = RingHomomorphism(self, __extended_homomorphism, check=False, base=operator)
         elif ttype == "derivation":
             def __extended_derivation(element : DPolynomial) -> DPolynomial:
                 r'''Auxiliary method for the extended derivation from the base ring to the whole ring of polynomials. (::NO EXAMPLE::)'''
@@ -2506,20 +2619,102 @@ class DPolynomialRing_Monoid(Parent):
                     self.__cache[operation][element] = self.element_class(self, final_dict)
 
                 return self.__cache[operation][element]
-            func = __extended_derivation
+            new_operator = DerivationMap(self, __extended_derivation, check=False, base=operator)
         elif ttype == "skew":
-            raise NotImplementedError("The 'skew' case is not yet implemented")
-            # func = None
+            def __extended_skew(element : DPolynomial) -> DPolynomial:
+                r'''Auxiliary method for the extended skew-derivation from the base ring to the whole ring of polynomials. (::NO EXAMPLE::)'''
+                element = self(element)
+
+                if element in self.base():
+                    return self(operator(self.base()(element)))
+
+                if element not in self.__cache[operation]:
+                    op_monom = [DMonomial._scale_dict(dict(m._skew_(operation)), operator.twist(c)) for (m,c) in element._content.items()] + [{m : operator(c) for (m,c) in element._content.items()}]
+                    from functools import reduce
+                    final_dict = reduce(lambda d1,d2 : DMonomial._add_dict(d1,d2), op_monom[1:], op_monom[0]) # always more than 1, since we are not in base
+                    self.__cache[operation][element] = self.element_class(self, final_dict)
+
+                return self.__cache[operation][element]
+
+            ext_twist = RingHomomorphism(self, lambda v: __extended_skew(v)/operator.factor() + v, check=False, base=operator.twist)
+            new_operator = SkewMap(self, __extended_skew, twist=ext_twist, check=False, base=operator)
+            new_operator._SkewMap__factor = operator.factor()
         else:
             raise ValueError(f"The type {ttype} is not recognized as a valid operator.")
 
-        return AdditiveMap(self, func)
+        return new_operator
+
+    def _skew_to_shift(self, operation: int) -> DPolynomialRing_Monoid:
+        r'''
+            Auxiliary method to convert a skew-derivation into a shift
+
+            EXAMPLES::
+
+                sage: from dalgebra import *
+                sage: R = DRing(QQ, "forward")
+                WARNING:root:The use of the forward derivation is only necessary when we want to treat the zero morphism as a skew-derivation.
+                sage: T.<u,v> = DPolynomialRing(R)
+                sage: S = T.skew_to_shift()
+                sage: S
+                Ring of operator polynomials in (u, v) over Difference Ring [[Rational Field], (Identity endomorphism of Rational Field,)]
+
+            In this case, we have that `\delta = \sigma - \id`, so we can convert easily from `\delta` to `\sigma` and viceversa::
+
+                sage: S(u[1] + v[0]) # u_1 + v_0
+                -u_0 + u_1 + v_0
+                sage: S(u[1]*v[1])
+                u_0*v_0 - u_0*v_1 - u_1*v_0 + u_1*v_1
+
+            This also works for more complex skew-derivations::
+
+                sage: R = DRing(QQ['x', 'y'], [(x+1,1), ('x+y', x)], types=["skew"])
+                sage: T.<u,v> = DPolynomialRing(R)
+                sage: T
+                Ring of operator polynomials in (u, v) over Ring [[Multivariate Polynomial Ring in x, y over Rational Field], ([x |--> x + 1, y |--> x + y] - id,)]
+                sage: S = T.skew_to_shift()
+                sage: S
+                Ring of operator polynomials in (u, v) over Difference Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (Ring endomorphism of Multivariate Polynomial Ring in x, y over Rational Field
+                  Defn: x |--> x + 1
+                        y |--> x + y,)]
+                sage: x,y = R.gens()
+                sage: (x*u[1] - y*v[0]).skew()
+                u_1 + (x + 1)*u_2 - x*v_0 - (x + y)*v_1
+                sage: S(x*u[1] - y*v[0])
+                -x*u_0 + x*u_1 - y*v_0
+                sage: T(S(x*u[1] - y*v[0])) == x*u[1] - y*v[0]
+                True
+        '''
+        base = self.base().skew_to_shift(operation)
+        return DPolynomialRing(base, *self.variable_names())
+
+    def _register_skew_to_shift(self, operation: int, output: DPolynomialRing_Monoid):
+        r'''Auxiliary method that register the coercion between the ring and the equivalent with a shift. (::NO EXAMPLE::)'''
+        try:
+            output.register_coercion(DPolynomial_Skew2ShiftMorphism(self, output, operation))
+        except AssertionError:
+            pass # already registered
+
+        return output
+
+    def _shift_to_skew(self, operation: int, factor: Element = 1) -> DPolynomialRing_Monoid:
+        r'''Auxiliary method to convert a shift operator into a skew derivation. (::NO EXAMPLE::)'''
+        base = self.base().shift_to_skew(operation, factor)
+        return DPolynomialRing(base, *self.variable_names())
+
+    def _register_shift_to_skew(self, operation: int, output: DPolynomialRing_Monoid):
+        r'''Auxiliary method that register the coercion between the ring and the equivalent with a skew-derivation. (::NO EXAMPLE::)'''
+        try:
+            output.register_coercion(DPolynomial_Shift2SkewMorphism(self, output, operation))
+        except AssertionError:
+            pass # already registered
+
+        return output
 
     def add_constants(self, *new_constants: str) -> DPolynomialRing_Monoid:
         r'''
             DRing method to add constants to the ring of d-polynomials. (::NO EXAMPLE::)
 
-            TODO (unassigned): Add some examples to this method    
+            TODO (unassigned): Add some examples to this method
         '''
         return self.change_ring(self.base().add_constants(*new_constants))
 
@@ -2621,6 +2816,24 @@ class DPolynomialRing_Monoid(Parent):
             `C` is integrable.
 
             This is the algorithm we are implementing here in the context of :class:`DPolynomial`, after the computation w.r.t. `C`.
+
+            ::NO EXAMPLE::
+
+            TODO (unassigned): add examples.
+        '''
+        return self.integral_decomposition_Bilge(element, operation)
+
+    def integral_decomposition_Boulier(self, element: DPolynomial, operation: int = 0) -> tuple[DPolynomial, DPolynomial]:
+        r'''
+            Implementation of integral decomposition using the algorithm in :doi:`10.1016/j.jsc.2016.01.002`. ::NO EXAMPLE::
+
+            TODO (unassigned): compare this approach with Bilge's (both in time and output)
+        '''
+        return self.integrate_polynomial(element, operation, ttype="orderly")
+
+    def integral_decomposition_Bilge(self, element: DPolynomial, operation: int = 0) -> tuple[DPolynomial, DPolynomial]:
+        r'''
+            Implementation of integral decomposition using the algorithm in :doi:`10.1016/0010-4655(92)90013-o`.
 
             ::NO EXAMPLE::
 
@@ -3080,7 +3293,7 @@ class DPolynomialRing_Monoid(Parent):
         '''
         return WeightFunction(self, weight_vars, weight_operators)
 
-    def ranking(self, ordering: list[DMonomialGen] | tuple[DMonomialGen] = None, ttype: str = "orderly") -> RankingFunction:
+    def ranking(self, ordering: list[DMonomialGen] | tuple[DMonomialGen] = None, order_operators: (list | tuple)[int] = None, ttype: str = "orderly") -> RankingFunction:
         r'''
             Method to create a ranking for this ring.
 
@@ -3095,28 +3308,675 @@ class DPolynomialRing_Monoid(Parent):
         elif isinstance(ordering, list):
             ordering = tuple(ordering)
 
+        if order_operators is None:
+            order_operators = tuple(range(self.noperators()))
+        elif isinstance(order_operators, list):
+            order_operators = tuple(order_operators)
+
         if ttype not in ("orderly", "elimination"):
             raise ValueError("Only 'orderly' and 'elimination' rankings are allowed")
 
-        if (ordering, ttype) not in self.__cache_ranking:
-            self.__cache_ranking[(ordering, ttype)] = EliminationRanking(self, ordering) if ttype == "elimination" else OrderlyRanking(self, ordering)
-        return self.__cache_ranking[(ordering, ttype)]
+        if (ordering, order_operators, ttype) not in self.__cache_ranking:
+            self.__cache_ranking[(ordering, order_operators, ttype)] = EliminationRanking(self, ordering, order_operators) if ttype == "elimination" else OrderlyRanking(self, ordering, order_operators)
+        return self.__cache_ranking[(ordering, order_operators, ttype)]
 
-    def elimination_ranking(self, ordering: list[DMonomialGen] | tuple[DMonomialGen] = None):
+    def elimination_ranking(self, ordering: list[DMonomialGen] | tuple[DMonomialGen] = None, order_operators: (list | tuple)[int] = None):
         r'''
             Build the elimination ranking for the given ordering between d-variables.
 
             ::NO EXAMPLE::
         '''
-        return self.ranking(ordering, "elimination")
+        return self.ranking(ordering, order_operators, "elimination")
 
-    def orderly_ranking(self, ordering: list[DMonomialGen] | tuple[DMonomialGen] = None):
+    def orderly_ranking(self, ordering: list[DMonomialGen] | tuple[DMonomialGen] = None, order_operators: (list | tuple)[int] = None):
         r'''
             Build the orderly ranking for the given ordering between d-variables.
 
             ::NO EXAMPLE::
         '''
-        return self.ranking(ordering, "orderly")
+        return self.ranking(ordering, order_operators, "orderly")
+
+    ###################################################################################
+    ### Methods for Normal Form of Differential Fractions
+    ###################################################################################
+    def hermite(self, element: DPolynomial | DFractionFieldElement, variable: DPolynomial) -> tuple[DPolynomial | DFractionFieldElement, DPolynomial | DFractionFieldElement]:
+        r'''
+            Method to compute the Hermite decomposition of a differential fraction.
+
+            This method computes the Hermite decomposition of a differential fraction `f` w.r.t. a variable `y`:
+
+            .. MATH::
+
+                f = D_y(g) + h
+
+            where h has a squarefree denominator w.r.t. `y` and D_y is the derivation w.r.t. `y` (not linked with any operation in the ring).
+
+            INPUT:
+
+            * ``element``: the object representing the fraction `f` to be decomposed.
+            * ``variable``: the variable `y` w.r.t. which the decomposition is computed. It must be a variable in ``self``, i.e., an element of arbitrary order
+              of degree 1 with coefficient 1.
+
+            OUTPUT:
+
+            A tuple `(g,h)` where `g` is the integral part with zero constant term and `h` is the squarefree part of the decomposition.
+
+            EXAMPLES::
+
+                sage: from dalgebra import *
+                sage: R.<k2,ke,Ve> = QQ[]
+                sage: DR = DifferentialRing(R)
+                sage: k2,ke,Ve = DR.gens()
+                sage: OR.<y> = DPolynomialRing(DR.fraction_field())
+                sage: F = k2*ke*Ve*(1/(y[0]+ke)) + ke*Ve*y[1]*(1/(y[0]+ke)^2)
+                sage: R,W = OR.hermite(F, y[0])
+                sage: R == -ke*Ve*y[1]*(~(y[0]+ke))
+                True
+                sage: W == k2*ke*Ve*(~(y[0]+ke))
+                True
+        '''
+        ## Checking the inputs
+        variable = self(variable)
+        element = self.fraction_field()(element)
+
+        if not variable.is_variable():
+            raise TypeError(f"[hermite] The variable {variable} is not a variable in {self}")
+
+        ## Converting everything into a polynomial in SageMath (with notation from Bronstein's HermiteReduce (page 44))
+        A, D, x = self.as_polynomials(element.numerator(), element.denominator(), variable, as_sage=True)
+        poly_parent = A.parent()
+        A, D = A.polynomial(x), D.polynomial(x)
+        ensure_field = A.parent().change_ring(A.parent().base().fraction_field())
+        A, D = ensure_field(A), ensure_field(D)
+
+        def cast_back(el):
+            r'''Auxiliar method to cast back elements from  the polynomial over the field (::NO EXAMPLE::)'''
+            from sage.rings.fraction_field import FractionField_generic
+            if isinstance(el.parent(), FractionField_generic):
+                return cast_back(el.numerator())/cast_back(el.denominator())
+            ## Polynomial case
+            el = ensure_field(el)
+            return sum(
+                (self(poly_parent(coefficient.numerator()))/self(poly_parent(coefficient.denominator())) * self(x**i)
+                 for i,coefficient in enumerate(el.list())
+                ), self.zero())
+
+        ## Code from HermiteReduce
+        from sage.arith.misc import GCD as gcd, XGCD as xgcd
+        g = ensure_field.zero()
+        D_ = gcd(D, D.derivative(x))
+        D_star = D // D_ # exact division
+        while D_.degree(x) > 0:
+            D__ = gcd(D_, D_.derivative(x))
+            D__star = D_ // D__ # exact division
+            ## ExtendedEuclidean(-D_star*D_.derivative(x)//D_, D__star, A)
+            a, b, c = -D_star*D_.derivative(x)//D_, D__star, A
+            _g,s,t = xgcd(a, b)
+            q,r = c // _g, c % _g
+            assert r == 0, "[hermite] The division A//_g is not exact"
+            s, t = q*s, q*t
+            if s != 0 and s.degree(x) >= b.degree(x):
+                q, r = s // b, s % b
+                s, t = r, t + q*a
+            ## Return s,t
+            B,C = s,t
+            A = C - B.derivative(x)*D_star // D__star ## exact division
+            g += B/D_
+            D_ = D__
+        ## Return (g, A/D_star)
+        R, W = g, A/D_star
+
+        ## We remove the constant term of R
+        Rnum, Rden = R.numerator(), R.denominator()
+        Rpoly = Rnum // Rden # polynomial part
+        R = R - Rpoly[0]
+
+        return cast_back(R), cast_back(W)
+
+    @ranked_method
+    def is_functional_monomial(self, element : DPolynomial, operation: int = 0, *, ranking: RankingFunction = None) -> bool:
+        r'''
+            Method to check if a monomial is integrable or functional.
+
+            Following the paper :doi:`10.1016/j.jsc.2016.01.002`, we say that a monomial `M` is integrable w.r.t. a ranking `R`
+            if we can generate this monomial as a derivation from another monomial. In this case, we can obtain
+            a monomial `m` such that `D(m) = M + other terms` where the other terms are smaller than `M` w.r.t. the ranking `R`.
+
+            In the paper :doi:`10.1016/j.jsc.2016.01.002` (Definition 14), the authors provide a simple criterion to check: if
+            `M = v_1^d_1 * ... * v_n^d_n` with `v_1 > v_2 > ... > v_d` w.r.t. the ranking `R`, then `M` is integrable if and only if
+
+            .. MATH::
+
+            (n = 0) \text{ or } v_1 = D(v) \text{ and } d_1 = 1 \text{ and } \left(n = 1 \text{ or } D(v_2) \leq v_1\right)
+
+            ::NO EXAMPLE::
+        '''
+
+        return not self.is_integrable_monomial(element, operation, ranking=ranking)
+
+    @ranked_method
+    def sorting_variables(self, element: DPolynomial, *, ranking: RankingFunction = None) -> tuple[tuple[DPolynomial], dict[DPolynomial,int]]:
+        r'''
+            Method to list and sort the variables of a monomial w.r.t. a ranking.
+
+            This method computes all the variables appearing in a monomial, sort them using a given ranking, and
+            return the sorted list and the dictionary with the exponents of the variables in the monomial.
+
+            ::NO EXAMPLE::
+        '''
+        element = self(element)
+        if not element.is_term():
+            raise TypeError(f"[sorting_variables] The element {element} is not a monomial in {self}")
+        elif element == 0:
+            return tuple(),dict()
+
+        monomial = element.monomials()[0]
+        if len(monomial._variables) == 0: ## Case n = 0
+            return tuple(),dict()
+        gens = self.gens()
+        exps = {gens[i][order]: exp for ((i, order), exp) in monomial._variables.items()}
+
+        return ranking.sort(tuple(exps.keys()), reverse=True), exps
+
+    @ranked_method
+    def is_integrable_monomial(self, element : DPolynomial, operation: int = 0, *, ranking: RankingFunction = None) -> bool:
+        r'''
+            Method to check if a monomial is integrable or functional.
+
+            Following the paper :doi:`10.1016/j.jsc.2016.01.002`, we say that a monomial `M` is integrable w.r.t. a ranking `R`
+            if we can generate this monomial as a derivation from another monomial. In this case, we can obtain
+            a monomial `m` such that `D(m) = M + other terms` where the other terms are smaller than `M` w.r.t. the ranking `R`.
+
+            In the paper :doi:`10.1016/j.jsc.2016.01.002` (Definition 14), the authors provide a simple criterion to check: if
+            `M = v_1^d_1 * ... * v_n^d_n` with `v_1 > v_2 > ... > v_d` w.r.t. the ranking `R`, then `M` is integrable if and only if
+
+            .. MATH::
+
+            (n = 0) \text{ or } \left(v_1 = D(v) \text{ and } d_1 = 1 \text{ and } \left(n = 1 \text{ or } D(v_2) \leq v_1\right)\right)
+
+            EXAMPLES::
+
+                sage: from dalgebra import *
+                sage: B = DifferentialRing(QQ[x], (1,), (0,))
+                sage: x = B.gens()[0]
+                sage: DP.<u,v> = DifferentialPolynomialRing(B)
+                sage: R = DP.ranking(ordering=(u,v), ttype="orderly")
+                sage: integrable = [x, u[(1,0)]*u[0], v[(1,0)]*u[0], u[(2,0)]*v[0], x*v[(2,0)]*u[(1,0)]^2*u[0]]
+                sage: all(DP.is_integrable_monomial(m, ranking=R) for m in integrable)
+                True
+                sage: functional = [x*v[0], u[(1,0)]^2*u[0], u[(1,0)]*v[0], v[(0,1)]*u[(0,1)]]
+                sage: all(DP.is_functional_monomial(m, ranking=R) for m in functional)
+                True
+        '''
+        if self.operator_types()[operation] != "derivation":
+            raise NotImplementedError(f"[is_integrable_monomial] The operation {operation} is not a derivation in {self}")
+
+        vs, exps = self.sorting_variables(element, ranking=ranking)
+
+        if len(vs) == 0: ## Case n = 0
+            return True
+
+        ## Checking v_1 = D(v) and d_1 = 1
+        if all(o <= 0 for o in vs[0].orders(operation=operation)) or exps[vs[0]] != 1:
+            return False
+
+        ## Checking n = 1 or D(v_2) <= v_1
+        return len(vs) == 1 or ranking.compare(vs[1].operation(operation), vs[0]) <= 0
+
+    @ranked_method
+    def integral_decomposition_Boulier(self, element : DPolynomial, operation: int = 0, *, ranking: RankingFunction = None) -> tuple[DPolynomial, DPolynomial]:
+        r'''
+            Method to partially integrate a polynomial w.r.t. a derivation.
+
+            When we want to compute a symbolic integral of a polynomial, following the ideas from Bilge or :doi:`10.1016/j.jsc.2016.01.002`,
+            we can, for integrable polynomials `P` (see :func:`is_integrable_monomial`), we can decompose the polynomial as
+
+            .. MATH::
+
+                P = D(P_1) + Q
+
+            EXAMPLES::
+
+                sage: from dalgebra import *
+                sage: B = DifferentialRing(QQ['a',x,'y'], (0,1,0), (0,0,1))
+                sage: a,x,y = B.gens()
+                sage: DP.<u,v> = DifferentialPolynomialRing(B)
+                sage: R = DP.ranking(ordering=(u,v), ttype="orderly")
+                sage: DP.integral_decomposition_Boulier(u[1,0]*v[0], ranking=R)
+                (u_1_0*v_0_0, 0)
+                sage: DP.integral_decomposition_Boulier(v[1,0]*u[0], ranking=R)
+                (-u_1_0*v_0_0, u_0_0*v_0_0)
+                sage: DP.integral_decomposition_Boulier(a + x^2 + v[2,0]*u[0] + u[0]^2, ranking=R)
+                (u_0_0^2 - u_1_0*v_1_0, (1/3*x^3 + a*x) + u_0_0*v_1_0)
+                sage: DP.integral_decomposition_Boulier(u[1,1] + 2*u[0,1], ranking=R)
+                (2*u_0_1, u_0_1)
+        '''
+        element = self(element)
+        return self._integral_decomposition_Boulier(element, operation, ranking=ranking)
+
+    @cached_method
+    def _integral_decomposition_Boulier(self, element: DPolynomial, operation: int = 0, *, ranking: RankingFunction) -> tuple[DPolynomial, DPolynomial]:
+        r'''Internal method to integrate polynomials (::NO EXAMPLE::)'''
+        if element in self.base():
+            try:
+                integral = self.base()(element).integrate(operation)
+                return (0, self(integral))
+            except Exception:
+                return (element, 0)
+
+        var = ranking.leader(element)
+        v = ranking.rank(element)
+        i_v = ranking.initial(element)
+        d = v.degree(var)
+        g = var.infinite_variables()[0]
+        m = ranking.sort(tuple(self(el) for el in element.monomials()), reverse=True)[0]
+        c = element.coefficient(m)
+        ## m = c*v*M where M is a smaller monomial
+
+        if d > 1 or g.index(var, True)[operation] == 0:
+            rec_func, rec_int = self._integral_decomposition_Boulier(element - i_v*v, operation, ranking=ranking)
+            return i_v*v + rec_func, rec_int
+        else:
+            new_order = tuple(o - 1 if i == operation else o for i, o in enumerate(g.index(var, True)))
+            new_var = g[new_order]
+
+            i_v_M = sum(
+                (coeff*self(mon) for coeff, mon in zip(i_v.coefficients(), i_v.monomials()) if ranking.compare(ranking.leader(mon), new_var) > 0),
+                self.zero())
+            i_v_m = i_v - i_v_M
+
+            ## Compute literal integral for i_v_m w.r.t. new_var
+            R = self.zero()
+            for coeff, mon in zip(i_v_m.coefficients(), i_v_m.monomials()):
+                mon = self(mon) # avoid type errors
+                d = mon.degree(new_var)
+                new_mon = mon*new_var
+                new_coeff = coeff / (mon.degree(var) + 1)
+                R += self(new_coeff*new_mon)
+
+            ## Recursive call
+            rec_func, rec_int = self._integral_decomposition_Boulier(element - i_v_M*var - R.operation(operation), operation, ranking=ranking)
+            return i_v_M*var + rec_func, R + rec_int
+
+    @ranked_method
+    def classify_monomial_fraction(self, M: DPolynomial, Q: DPolynomial, operation: int = 0, *, ranking: RankingFunction = None) -> int:
+        r'''
+            Method to classify a fraction into functional or integral.
+
+            We distinguish between several types of functional fractions (i.e., fractions that can not be integrated) as described in Definition
+            24 of :doi:`10.1016/j.jsc.2016.01.002`. In particular, we have the following classification:
+
+            * `1`: the fraction is in the base ring and it can not be integrated.
+            * `2`: the numerator is a functional monomial and the denominator is in the base ring.
+            * `3`: the denominator is not in the base ring. Let `v` be its leader (i.e., its highest ranking variable). Assume the degree of the numerator
+              is lower than the degree of the denominator w.r.t. `v`. We split further:
+              - `31`: the numerator is functional
+              - `32`: the numerator is integrable, not in the base ring, its leader is equal to the derivative of `v` and the denominator is squarefree w.r.t. `v`.
+              - `33`: the numerator is integrable and the numerator is in the base ring or its leader is smaller than the derivative of `v`.
+
+            In any other case we return the monomial fraction to be integrable (i.e., `0`). If there is any error in the input (we require that `M` is a monomial)
+            we raise an error.
+
+            EXAMPLES::
+
+                sage: from dalgebra import *
+                sage: R = DifferentialRing(QQ[x], (1,), (0,)) # QQ[x] with d/dx and d/dy
+                sage: x = R.gens()[0]
+                sage: S.<u,v> = DPolynomialRing(R)
+                sage: rank = S.ranking(ordering=[u,v], ttype="orderly")
+                sage: S.classify_monomial_fraction(3*x, x^2-2, ranking=rank) # 1: both in the base ring
+                1
+                sage: S.classify_monomial_fraction(u[1,0]^2, (1+x)^2, ranking=rank) # 2: numerator is functional and denominator in the base ring
+                2
+                sage: S.classify_monomial_fraction(u[1,0]*v[1,0], (x^2-2)*(1+x), ranking=rank) # 2: the denominator is in the base ring
+                2
+                sage: S.classify_monomial_fraction(u[1,0]*v[1,0], (1+u[1,0])^2, ranking=rank)
+                31
+                sage: S.classify_monomial_fraction(u[2,0], 1+u[1,0]^2, ranking=rank)
+                32
+                sage: S.classify_monomial_fraction(v[1,0], 1+u[1,0]^2, ranking=rank)
+                33
+        '''
+        M, Q = self(M), self(Q) # this checks elements are in ``self``
+
+        if not M.is_term():
+            raise TypeError(f"[classify_monomial_fraction] The numerator {M} is not a monomial")
+
+        if M in self.base() and Q in self.base():
+            return 1
+        elif Q in self.base() and self.is_functional_monomial(M, operation, ranking=ranking):
+            return 2
+        elif Q not in self.base():
+            v = ranking.leader(Q)
+            if M.degree(v) < Q.degree(v):
+                if self.is_functional_monomial(M, operation, ranking=ranking):
+                    return 31
+                elif (M not in self.base()) and (ranking.leader(M) == v.operation(operation)) and Q.is_squarefree(v):
+                    return 32
+                elif (M in self.base()) or ranking.compare(ranking.leader(M), v.operation(operation)) < 0:
+                    return 33
+
+        # Nothing detected: it is integrable
+        return 0
+
+    def __Boulier3_quo_rem(self, P: DPolynomial, Q: DPolynomial, variable: DPolynomial) -> tuple[tuple[DPolynomial, DPolynomial], tuple[DPolynomial, DPolynomial]]:
+        r'''
+            Compute the quotient and remainder of the Euclidean division of `P` by `Q` w.r.t. `variable`.
+
+            ::NO EXAMPLE::
+        '''
+        P, Q, y = self.as_polynomials(P, Q, variable, as_sage=True)
+        poly_parent = P.parent()
+        P, Q = P.polynomial(y), Q.polynomial(y)
+        ensure_field = P.parent().change_ring(P.parent().base().fraction_field())
+        P, Q = ensure_field(P), ensure_field(Q)
+
+        q, r = P // Q, P % Q
+
+        ## q and r are elements in a field of fractions and a single variable (y)
+        q = sum(self(poly_parent(coeff.numerator()))/self(poly_parent(coeff.denominator())) * y**i for i, coeff in enumerate(q.coefficients(True)))
+        r = sum(self(poly_parent(coeff.numerator()))/self(poly_parent(coeff.denominator())) * y**i for i, coeff in enumerate(r.coefficients(True)))
+
+        return (q.numerator(), q.denominator()), (r.numerator(), r.denominator())
+
+    @ranked_method
+    def __Boulier3_NonDifferentialPolynomialPart(self, N: DPolynomial, D: DPolynomial, *, ranking: RankingFunction) -> DPolynomial:
+        r'''
+            Method to compute the polynomial non-integral part of a fraction `N/D` w.r.t. a ranking.
+
+            See algorithm 3 in :doi:`10.1016/j.jsc.2016.01.002` for more details.
+
+            INPUT:
+
+            * ``N``: a :class:`DPolynomial` representing the numerator of the fraction.
+            * ``D``: a :class:`DPolynomial` representing the denominator of the fraction.
+            * ``ranking``: a :class:`RankingFunction` to be used for the computation.
+
+            ::NO EXAMPLE::
+        '''
+        G = ((self(N), self.one()), (self(D), self.one())) # this checks elements are in ``self``
+
+        while all(el in self.base() for el in G[1]):
+            G = self.__
+
+        pass ## TODO (unassigned) Go on here
+
+    def __Boulier4_pseudo_quo_rem(self, N: DPolynomial, D: DPolynomial, variable: DPolynomial) -> tuple[int, DPolynomial, DPolynomial]:
+        r'''
+            Given the variable `v`, we consider the elements `N` and `D` as polynomials in `v`. Then this method returns
+            and integer `d` and two polynomials `Q` and `R` such that
+
+            .. MATH::
+
+                \text{lc}(D)^d N = Q D + R
+
+            ::NO EXAMPLE::
+        '''
+        N, D, y = self.as_polynomials(N, D, variable, as_sage=True)
+        poly_parent = N.parent()
+        N, D = N.polynomial(y), D.polynomial(y)
+
+        d = N.degree(y) - D.degree(y) + 1
+        quo, rem = N.pseudo_quo_rem(D)
+
+        return d, self(poly_parent(quo)), self(poly_parent(rem))
+
+    @ranked_method
+    def fraction_integral_decomposition_Boulier(self, N: DPolynomial, Q: DPolynomial, operation: int = 0, *, ranking: RankingFunction = None) -> tuple[DFractionFieldElement, DFractionFieldElement]:
+        r'''
+            Method to compute the integral decomposition of a fraction `N/D` w.r.t. a derivation.
+
+            This method computes the integral decomposition of a fraction `N/D` w.r.t. a derivation `D`:
+
+            .. MATH::
+
+                \frac{N}{D} = D(g) + h
+
+            and return the fractions `(h, g)`.
+
+            EXAMPLES::
+
+                sage: from dalgebra import *
+                sage: B = DifferentialRing(QQ[x,'y'], (1,0), (0,1))
+                sage: x,y = B.gens()
+                sage: DP.<u,v> = DPolynomialRing(B.fraction_field())
+                sage: rank = DP.ranking(ordering=(u,v), ttype="orderly")
+                sage: ## Case C2 in Example 46
+                sage: DP.fraction_integral_decomposition_Boulier(x*u[1,0], x+1, operation=0, ranking=rank)
+                (((-1)/(x^2 + 2*x + 1))*u_0_0, (x/(x + 1))*u_0_0)
+                sage: ## Cases F = A/T and ending at line 21
+                sage: DP.fraction_integral_decomposition_Boulier(x, (u[1,0]+1)^2, operation=0, ranking=rank)
+                (x/(1 + 2*u_1_0 + u_1_0^2), 0)
+                sage: DP.fraction_integral_decomposition_Boulier(u[1,0], (u[1,0]+1)^2, operation=0, ranking=rank)
+                (u_1_0/(1 + 2*u_1_0 + u_1_0^2), 0)
+                sage: ## Cases ending at line 25
+                sage: DP.fraction_integral_decomposition_Boulier(u[1,0]^2, (u[1,0]+1)^2, operation=0, ranking=rank)
+                (u_1_0^2/(1 + 2*u_1_0 + u_1_0^2), 0)
+                sage: DP.fraction_integral_decomposition_Boulier(u[0,2], u[1,0]+1, operation=0, ranking=rank)
+                (u_0_2/(1 + u_1_0), 0)
+                sage: ## More elaborate example
+                sage: R,W = DP.fraction_integral_decomposition_Boulier((1+u[2,0])*u[1,1], (u[0,0]+1)^2, operation=0, ranking=rank)
+                sage: R == (2*u[1,0]*u[0,1] / (u[0]+1)^3) + (u[2,0]*u[1,1] / (u[0]+1)^2)
+                True
+                sage: W == u[0,1] / (u[0]+1)^2
+                True
+                sage: ## Second elaborate case
+                sage: R,W = DP.fraction_integral_decomposition_Boulier(u[0]*u[1,0], (u[0]+2)^2, operation=0, ranking=rank)
+                sage: R == u[1,0]/(u[0]+2)
+                True
+                sage: W == 2*(~(u[0]+2))
+                True
+        '''
+        logger.debug(f"[FID] ** Starting with {N} -- {Q}")
+        F = self(N) / self(Q) # this checks elements are in ``self``
+        N, Q = F.numerator(), F.denominator()
+
+        if N in self.base() and Q in self.base():
+            logger.debug(f"[FID] Base case - integration in base")
+            f = self.base()(N)/self.base()(Q)
+            try:
+                integral = f.integrate(operation)
+                logger.debug(f"[FID] -- Returning: {0, self(integral)}")
+                return self.zero(), self(integral)
+            except Exception:
+                logger.debug(f"[FID] -- Returning: {F, 0}")
+                return F, self.zero()
+        elif Q in self.base():
+            logger.debug(f"[FID] Denominator in base -- mimicking the polynomial case")
+            v_N = ranking.rank(N)
+            d, v_N = v_N.degree(), v_N.variables()[0]
+            i_N = ranking.initial(N)
+
+            if d > 1 or all(o <= 0 for o in v_N.orders(operation=operation)):
+                logger.debug(f"[FID] The highest variable {v_N} can not be integrated -- recursive call with remaining polynomial")
+                nF = F - i_N*v_N**d/Q
+                rec_func, rec_int = self.fraction_integral_decomposition_Boulier(nF.numerator(), nF.denominator(), operation, ranking=ranking)
+
+                logger.debug(f"[FID] -- Returning: {i_N*v_N**d/Q + rec_func, rec_int}")
+                return (i_N*v_N**d/Q + rec_func, rec_int)
+            else:
+                logger.debug(f"[FID] The highest variable {v_N} can be integrated -- recursive call with remaining polynomial")
+                v = v_N.infinite_variables()[0]
+                v_ = v[tuple(o if i != operation else o-1 for i, o in enumerate(v.index(v_N, True)))]
+                i_N_M, i_N_m = self.zero(), self.zero()
+                for coeff, mon in zip(i_N.coefficients(), i_N.monomials()):
+                    mon = self(mon) # avoid type errors
+                    if ranking.compare(ranking.leader(mon), v_) > 0:
+                        i_N_M += coeff*mon
+                    else:
+                        i_N_m += coeff*mon
+
+                ## Compute literal integral for i_N_m w.r.t. v_
+                R = self.zero()
+                for coeff, mon in zip(i_N_m.coefficients(), i_N_m.monomials()):
+                    mon = self(mon) # avoid type errors
+                    d = mon.degree(v_)
+                    new_mon = mon*v_
+                    new_coeff = coeff / (mon.degree(v_N) + 1)
+                    R += self(new_coeff*new_mon)
+                R = R/Q
+
+                nF = F - R.operation(operation) - i_N_M*v_N/Q
+                rec_func, rec_int = self.fraction_integral_decomposition_Boulier(nF.numerator(), nF.denominator(), operation, ranking=ranking)
+
+                logger.debug(f"[FID] -- Returning: {i_N_M*v_N/Q + rec_func, R + rec_int}")
+                return (i_N_M*v_N/Q + rec_func, R + rec_int)
+        else: ## Q not in self.base()
+            logger.debug(f"[FID] Denominator not in base -- pure rational case")
+            v_Q = ranking.leader(Q)
+
+            i_Q = ranking.initial(Q)
+            alpha, S_1, S_2 = self.__Boulier4_pseudo_quo_rem(N, Q, v_Q)
+            logger.debug(f"[FID] We decompose the numerator by pseudo-division w.r.t. the leader of the denominator {v_Q}\n\t{i_Q}^({alpha})*F = {S_1} + [{S_2}]/Q")
+            ## Then F = N/Q = S_1/i_Q**alpha + S_2/(i_Q**alpha*Q)
+            assert S_2 != 0, f"[fraction_integral_decomposition_Boulier] The degree of S_2 w.r.t. v_Q is not positive (is {N}/{Q} irreducible?)"
+
+            F2 = (S_2 / i_Q**alpha) * (~Q)
+            A, T = F2.numerator(), F2.denominator() # we assume this is an irreducible fraction
+
+            logger.debug(f"[FID] Recursive case over the quotient {S_1}/{i_Q**alpha}")
+            I_S1_func, I_S1_int = self.fraction_integral_decomposition_Boulier(S_1, i_Q**alpha, operation, ranking=ranking)
+
+            ## If of line 20-34 from :doi:`10.1016/j.jsc.2016.01.002`
+            if A in self.base() or ranking.compare(ranking.leader(A), v_Q.operation(operation)) < 0:
+                logger.debug(f"[FID] The remainder part ({A}) is too small for the denominator ({T}) -- ({ranking.leader(A)}, {v_Q.operation(operation)}) we can not integrate it")
+                logger.debug(f"[FID] -- Returning: {I_S1_func + F2, I_S1_int}")
+                return (I_S1_func + F2, I_S1_int)
+            else:
+                logger.debug(f"[FID] The remainder part ({A}) is big enough for the denominator ({T}) -- we can integrate it")
+                v_A = ranking.rank(A)
+                d, v_A = v_A.degree(), v_A.variables()[0]
+                i_A = ranking.initial(A)
+
+                if d > 1 or all(o <= 0 for o in v_A.orders(operation=operation)):
+                    logger.debug(f"[FID] The variable {v_A} can not be integrated -- recursive call with remaining polynomial")
+                    nF = F2 - i_A*v_A**d/T
+                    rec_func, rec_int = self.fraction_integral_decomposition_Boulier(nF.numerator(), nF.denominator(), operation, ranking=ranking)
+
+                    logger.debug(f"[FID] -- Returning: {I_S1_func + i_A*v_A**d/T + rec_func, I_S1_int + rec_int}")
+                    return (I_S1_func + i_A*v_A**d/T + rec_func, I_S1_int + rec_int)
+                else:
+                    logger.debug(f"[FID] The variable {v_A} can be integrated -- recursive call with remaining polynomial")
+                    v = v_A.infinite_variables()[0]
+                    v_ = v[tuple(o if i != operation else o-1 for i, o in enumerate(v.index(v_A, True)))]
+                    i_A_M, i_A_m = self.zero(), self.zero()
+                    for coeff, mon in zip(i_A.coefficients(), i_A.monomials()):
+                        mon = self(mon) # avoid type errors
+                        if ranking.compare(ranking.leader(mon), v_) > 0:
+                            i_A_M += coeff*mon
+                        else:
+                            i_A_m += coeff*mon
+                    logger.debug(f"[FID] The integral of {v_A} is {v_} and {i_A} splits into\n\t- Smaller: {i_A_m}\n\t- Bigger:  {i_A_M}")
+
+                    if ranking.compare(v_A, v_Q.operation(operation)) > 0:
+                        logger.debug(f"[FID] The variable {v_A} is too big for the denominator -- we can not integrate it. We integrate what we can")
+                        ## Compute literal integral for i_A_m w.r.t. v_
+                        R = self.zero()
+                        for coeff, mon in zip(i_A_m.coefficients(), i_A_m.monomials()):
+                            mon = self(mon) # avoid type errors
+                            d = mon.degree(v_)
+                            new_mon = mon*v_
+                            new_coeff = coeff / (mon.degree(v_A) + 1)
+                            R += self(new_coeff*new_mon)
+                        R = R/T
+
+                        nF = F2 - R.operation(operation) - i_A_M*v_A/T
+                        rec_func, rec_int = self.fraction_integral_decomposition_Boulier(nF.numerator(), nF.denominator(), operation, ranking=ranking)
+
+                        logger.debug(f"[FID] -- Returning: {I_S1_func + i_A_M*v_A/T + rec_func, I_S1_int + R + rec_int}")
+                        return (I_S1_func + i_A_M*v_A/T + rec_func, I_S1_int + R + rec_int)
+                    else:
+                        logger.debug(f"[FID] The variable {v_A} is exactly the derivative of the denominator.")
+                        logger.debug(f"[FID] We compute the Hermite form of [{i_A_m} / {T}] w.r.t. {v_}")
+                        R, W = self.hermite(i_A_m / T, v_)
+                        logger.debug(f"[FID] R = {R}, W = {W}")
+                        logger.debug(f"[FID] For recursion we remove {R.operation(operation) - W*v_A - i_A_M*v_A/T}")
+                        nF = F2 - R.operation(operation) - W*v_A - i_A_M*v_A/T
+                        rec_func, rec_int = self.fraction_integral_decomposition_Boulier(nF.numerator(), nF.denominator(), operation, ranking=ranking)
+
+                        logger.debug(f"[FID] -- Returning: {I_S1_func + W*v_A+i_A_M*v_A/T + rec_func, I_S1_int + R + rec_int}")
+                        return (I_S1_func + W*v_A+i_A_M*v_A/T + rec_func, I_S1_int + R + rec_int)
+
+    @ranked_method
+    def fraction_normal_form(self, Fn: DPolynomial, Fd: DPolynomial, operation: int = 0, *, ranking: RankingFunction = None) -> tuple[DPolynomial, tuple[DPolynomial]]:
+        r'''
+            Implementation of Algorithm 5 of :doi:`10.1016/j.jsc.2016.01.002` to compute the normal form of a fraction `Fn/Fd` w.r.t. a derivation.
+
+            This method is not yet fully tested and it is based in other method of the module that are implemented from the same paper.
+
+            ::NO EXAMPLE::
+        '''
+        Fn, Fd = self(Fn), self(Fd) # this checks elements are in ``self``
+
+        P = self.__Boulier3_NonDifferentialPolynomialPart(Fn, Fd, operation, ranking=ranking)
+        G = (Fn/Fd) - P
+        ## These should be reduced
+        Gn = G.numerator()
+        Gd = G.denominator()
+
+        i = 0
+        W = list()
+        while Gn != 0:
+            w,R = self.fraction_integral_decomposition_Boulier(Gn, Gd, operation, ranking=ranking)
+            W.append(w)
+
+            P_tilde = self.__Boulier3_NonDifferentialPolynomialPart(R.numerator(), R.denominator(), operation, ranking=ranking)
+            P = P + P_tilde.operation(operation, times=i+1)
+            G = R - P_tilde
+            Gn = G.numerator()
+            Gd = G.denominator()
+            i = i+1
+
+        return P, W
+
+    def limited_integrate(self, f: DFractionFieldElement , *w: DFractionFieldElement, D: int = 0) -> tuple[DRings.ElementMethods, tuple[DRings.ElementMethods]]:
+        r'''
+                Method to solve the Limited Integration Problem (see Bronstein's page 241)
+
+                Given `f,w_1,\ldots,w_n \in \mathbb{K}`, this method decides whether there are constants `c_1,\ldots,c_n` such that
+                we can split `f` into a linear combination of `w_1,\ldots,w_n` and a total derivative for an element `v \in \mathbb{K}`.
+
+                This method return the element `v` and the constants `c_1,\ldots,c_n` if they exist or ``None`` if there is no such solution.
+
+                In the case of fractions of DPolynomials, the method :func:`fraction_integral_decomposition_Boulier` allows to write
+                in an additive way any fraction `f` as:
+
+                .. MATH::
+
+                    f = D(R) + W.
+
+                Hence, we can compute the linear combination of the decompositions of `f` and `w_1,\ldots,w_n`. This is explicitly written in
+                Remark 50 of :doi:`10.1016/j.jsc.2016.01.002`.
+
+                EXAMPLES::
+
+                    sage: from dalgebra import *
+                    sage: R.<u,v> = DifferentialPolynomialRing(QQ)
+                    sage: num = ((-6)*u[0]+11*u[0]*v[0]+8*u[0]^2+3*v[0]^2)*u[1]+(5*u[0]*v[0]+5*u[0]^2-6*u[0])*v[1]
+                    sage: den = 6*(u[0]+v[0])^2*u[0]
+                    sage: F = num/den
+                    sage: w_1 = u[1]/u[0] # ln(u[0])'
+                    sage: w_2 = (u[1] + v[1])/(u[0] + v[0]) # ln(u[0]+v[0])'
+                    sage: R.limited_integrate(F, w_1, w_2)
+                    ((1/2, 5/6), 1/(u_0 + v_0))
+        '''
+        if not self.operator_types()[D] == "derivation":
+            raise NotImplementedError(f"[limited_integrate] The operation {D} is not a derivation in {self}")
+
+        f = self.fraction_field()(f)
+        w = tuple(self.fraction_field()(wi) for wi in w)
+
+        Wf, Rf = self.fraction_integral_decomposition_Boulier(f.numerator(), f.denominator(), D)
+        Ww, Rw = zip(*[self.fraction_integral_decomposition_Boulier(wi.numerator(), wi.denominator(), D) for wi in w])
+
+        ## Now we want to check when we can write Wf = c_1*Ww[1] + ... + c_n*Ww[n]
+        ## This is a linear system over the base field for which constant solutions are interesting
+        v, M = self.fraction_field().solve_linear_system_constant(matrix([[wi for wi in Ww] + [Wf]]), homogeneous=False, operation=D)
+        R = Rf - sum(c*Rwi for c, Rwi in zip(v, Rw))
+
+        assert f == R.operation(D) + sum(c*wi for c, wi in zip(v, w)), "Operation successful"
+
+        return v, R
 
     #################################################
     ### Other computation methods
@@ -3231,7 +4091,7 @@ class DPolyRingFunctor (ConstructionFunctor):
 
         * ``variables``: names of the variables that the functor will add (see
           the input ``names`` in :class:`DPolynomialRing_Monoid`)
-        
+
         ::NO EXAMPLE::
     '''
     def __init__(self, variables):
@@ -3402,7 +4262,7 @@ class DPolyToInfinite_Coercion(Morphism):
     r'''
         Morphism from a ring of d-polynomials to its equivalent as an infinite polynomial ring in SageMath.
 
-        ::NO EXAMPLE::    
+        ::NO EXAMPLE::
     '''
     def __init__(self, domain: DPolynomialRing_Monoid, codomain: InfinitePolynomialRing_type, map_of_variables: dict[DMonomialGen, InfinitePolynomialGen]):
         if not isinstance(domain, DPolynomialRing_Monoid):
@@ -3470,6 +4330,8 @@ class InfiniteToDPoly_Coercion(Morphism):
 
     def _call_(self, element):
         r'''Call method for a morphism (::NO EXAMPLE::)'''
+        if element == self.domain().zero():
+            return self.codomain().zero()
         output = self.codomain().zero()
         for m,c in element.monomial_coefficients().items():
             # m is the list of exponents for some variables
@@ -3482,23 +4344,138 @@ class InfiniteToDPoly_Coercion(Morphism):
     def _monom_(self, monomial: tuple[int], ring=None) -> DPolynomial:
         r'''Method to convert a tuple of integers to a DPolynomial monomial (::NO EXAMPLE::)'''
         gens = self.domain().polynomial_ring().gens() if ring is None else ring.gens()
-        if len(monomial) != len(gens):
-            raise ValueError(f"Monomial {monomial} does not match the number of generators {len(gens)} in {self.domain()}")
+        from sage.rings.polynomial.polydict import ETuple
+        if isinstance(monomial, ETuple):
+            monomial = tuple(monomial)
+            if len(monomial) != len(gens):
+                raise ValueError(f"Monomial {monomial} does not match the number of generators {len(gens)} in {self.domain()}")
 
-        ## For each generator we find the DPolynomial analog
-        ngens = []
-        str_gens = [g._name for g in self.domain().gens()]
-        ngens = []
-        for el in gens:
-            g,i = str(el).split("_") # must be of this shape
-            ngens.append((str_gens.index(g),int(i)))
-        gens = ngens
+            ## For each generator we find the DPolynomial analog
+            ngens = []
+            str_gens = [g._name for g in self.domain().gens()]
+            ngens = []
+            for el in gens:
+                g,i = str(el).split("_") # must be of this shape
+                ngens.append((str_gens.index(g),int(i)))
+            gens = ngens
 
-        output = self.codomain().one()
-        for ((v,o),e) in zip(gens,monomial):
-            output *= self.__map[self.domain().gen(v)._name][o]**e
+            output = self.codomain().one()
+            for ((v,o),e) in zip(gens,monomial):
+                output *= self.__map[self.domain().gen(v)._name][o]**e
+        else: # necessary for newer versions: now the monomials are closer to DMonomial
+            output = self.codomain().one()
+            for ((v,o),e) in tuple(monomial):
+                output *= self.__map[self.domain().gen(v)._name][o]**e
 
         return output
+
+
+class DPolynomial_Shift2SkewMorphism(Morphism):
+    r'''
+        Class representing the map between the "same" ring of d-polynomials where we are changing a shift operator into a skew operator.
+
+        ::NO EXAMPLE::
+    '''
+    def __init__(self, shift_ring : DPolynomialRing_Monoid, skew_ring : DPolynomialRing_Monoid, operation: int = 0):
+        if not isinstance(shift_ring, DPolynomialRing_Monoid) or not isinstance(skew_ring, DPolynomialRing_Monoid):
+            raise TypeError(f"Domain and codomain must be DPolynomialRing_Monoid")
+
+        if shift_ring.operator_types()[operation] != "homomorphism" or skew_ring.operator_types()[operation] != "skew":
+            raise ValueError(f"Operation {operation} must be a shift operator in the domain and a skew operator in the codomain")
+
+        self.operation = operation
+        self.factor = skew_ring.operators()[operation].factor()
+
+        super().__init__(shift_ring, skew_ring)
+
+    def _call_(self, element: DPolynomial) -> DPolynomial:
+        r'''Call method for a morphism (::NO EXAMPLE::)'''
+        output = self.codomain().zero()
+        for (m,c) in element.monomial_coefficients().items():
+            new_monomial = self._monom_(m)
+            new_coefficient = self.codomain().base()(c)
+            output += new_coefficient * new_monomial
+        return output
+
+    def _monom_(self, monomial: DMonomial) -> DMonomial:
+        r'''Method to convert a DMonomial from the shift ring to the skew ring (::NO EXAMPLE::)'''
+        gens = self.codomain().gens()
+
+        output = self.codomain().one()
+
+        for ((v,o),e) in monomial._variables.items():
+            if o[self.operation] > 0: # we apply the operation over the given variable as many times as necessary
+                el = self._var_pow_(v, o[self.operation])
+                for i,order in enumerate(o):
+                    if i != self.operation and order > 0:
+                        el = el.operation(i, times=order)
+
+                output *= el**e
+            else:
+                output *= gens[v][o]**e
+
+        return output
+
+    @cached_method
+    def _var_pow_(self, variable: int, order: int) -> DPolynomial:
+        r'''Auxiliar method to apply the morphism to a particular variable where the operation is applied a certain number of times (::NO EXAMPLE::)'''
+        v = self.codomain().gens()[variable][0]
+        dv = v.operation(self.operation)
+        return (dv/self.factor + v).sym_power(order, self.codomain().gens()[variable])
+
+
+class DPolynomial_Skew2ShiftMorphism(Morphism):
+    r'''
+        Class representing the map between the "same" ring of d-polynomials where we are changing a skew operator into a shift operator.
+
+        ::NO EXAMPLE::
+    '''
+    def __init__(self, skew_ring : DPolynomialRing_Monoid, shift_ring: DPolynomialRing_Monoid, operation: int = 0):
+        if not isinstance(shift_ring, DPolynomialRing_Monoid) or not isinstance(skew_ring, DPolynomialRing_Monoid):
+            raise TypeError(f"Domain and codomain must be DPolynomialRing_Monoid")
+
+        if shift_ring.operator_types()[operation] != "homomorphism" or skew_ring.operator_types()[operation] != "skew":
+            raise ValueError(f"Operation {operation} must be a shift operator in the domain and a skew operator in the codomain")
+
+        self.operation = operation
+        self.factor = skew_ring.operators()[operation].factor()
+
+        super().__init__(skew_ring, shift_ring)
+
+    def _call_(self, element: DPolynomial) -> DPolynomial:
+        r'''Call method for a morphism (::NO EXAMPLE::)'''
+        output = self.codomain().zero()
+        for (m,c) in element.monomial_coefficients().items():
+            new_monomial = self._monom_(m)
+            new_coefficient = self.codomain().base()(c)
+            output += new_coefficient * new_monomial
+        return output
+
+    def _monom_(self, monomial: DMonomial) -> DMonomial:
+        r'''Method to convert a DMonomial from the shift ring to the skew ring (::NO EXAMPLE::)'''
+        gens = self.codomain().gens()
+
+        output = self.codomain().one()
+
+        for ((v,o),e) in monomial._variables.items():
+            if o[self.operation] > 0: # we apply the operation over the given variable as many times as necessary
+                el = self._var_pow_(v, o[self.operation])
+                for i,order in enumerate(o):
+                    if i != self.operation and order > 0:
+                        el = el.operation(i, times=order) # this works because operators always commute
+
+                output *= el**e
+            else:
+                output *= gens[v][o]**e
+
+        return output
+
+    @cached_method
+    def _var_pow_(self, variable: int, order: int) -> DPolynomial:
+        r'''Auxiliar method to apply the morphism to a particular variable where the operation is applied a certain number of times (::NO EXAMPLE::)'''
+        v = self.codomain().gens()[variable][0]
+        dv = v.operation(self.operation)
+        return (self.factor*(dv - v)).sym_power(order, self.codomain().gens()[variable])
 
 
 class EvaluationMorphism_DPolynomial(Morphism):
@@ -3506,8 +4483,8 @@ class EvaluationMorphism_DPolynomial(Morphism):
         Class representing an evaluation morphism.
 
         An evaluation morphism is a map from a ring of d-polynomials to another ring for which each of the d-variables
-        is assigned a value. The basic d-variable is map to this value and every time we compute an operation with the d-variable, 
-        we apply the same operation to the value. This is a generalization of the evaluation morphism for polynomial rings. In this case, 
+        is assigned a value. The basic d-variable is map to this value and every time we compute an operation with the d-variable,
+        we apply the same operation to the value. This is a generalization of the evaluation morphism for polynomial rings. In this case,
         we need to assign a value to each variable and also we need to apply the same operations to the value.
 
         ::NO EXAMPLE::
@@ -3886,7 +4863,7 @@ class WeightFunction(SetMorphism):
             A new vector with the result of applying the given operation to the vector when interpret as a homogeneous d-polynomial.
 
             ::NO EXAMPLE::
-            
+
             TODO (unassigned): add examples
         '''
         mons = self.homogeneous_monomials(weight)
@@ -3933,7 +4910,7 @@ class RankingFunction:
           - "orderly": generates the orderly ranking where ``ordering`` provides the basic ordering between variables.
 
         ::NO EXAMPLE::
-          
+
         TODO (unassigned): add examples
     '''
     def __init__(self, parent: DPolynomialRing_Monoid, ordering: (list | tuple)[DMonomialGen | str], order_operators: (list | tuple)[int] = None):
@@ -4008,7 +4985,7 @@ class RankingFunction:
         elif v not in self.__ordering:
             return 1
         else:
-            return self.__ordering.index(v) - self.__ordering.index(u)
+            return self.__ordering.index(u) - self.__ordering.index(v)
 
     def compare_operations(self, t1: tuple[int], t2: tuple[int]) -> int:
         r'''
@@ -4562,7 +5539,7 @@ class RankingFunction:
                 sage: from dalgebra import *
                 sage: R.<u,v> = DifferentialPolynomialRing(QQ[x]); x = R.base().gens()[0]
                 sage: system = DifferentialSystem([x*u[0] + x^2*u[2] - (1-x)*v[0], v[1] - v[2] + u[1]], variables = [u])
-                sage: r = R.ranking([v,u], "elimination")
+                sage: r = R.ranking([v,u], ttype="elimination")
                 sage: A = r.autoreduced(system.equations()); A
                 [-v_0 + x*v_1 + (x^3 - x^2)*v_3 - x^3*v_4,
                  x*u_0 + (x - 1)*v_0 - x^2*v_2 + x^2*v_3]

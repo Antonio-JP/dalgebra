@@ -38,14 +38,25 @@ test: no-deps
 coverage:
 	$(SAGE) -tox -e coverage -- $(PACKAGE)
 
-lint:
+lint: whitespace
 	$(SAGE) -tox -e relint,pycodestyle-minimal -- $(PACKAGE)
 
-release-audit:
-	python3 scripts/release_audit.py
+whitespace:
+	@echo "Removing trailing whitespaces in all .py files"
+	@find . -type f -name "*.py" -exec perl -pi -e 's/[ \t]+$$//' {} +
 
-ready: lint test release-audit
-	@echo "Repository is ready to push: check with act th actions in case of changes."
+audit:
+	@echo "###############################################################################"
+	@echo "Checking documentation of new elements for release..."
+	@echo "-------------------------------------------------------------------------------"
+	@python3 scripts/release_audit.py --no-ok
+	@echo "###############################################################################"
+	@echo "Checking all TODOs for this branch are resolved..."
+	@echo "-------------------------------------------------------------------------------"
+	@python3 scripts/todo_audit.py
+
+ready: audit lint test
+	@echo "Repository is ready to push: check with act the actions in case of changes."
 
 # Documentation commands
 doc:
@@ -76,5 +87,5 @@ clean_cache:
 	@echo "Cleaning the cached results in files"
 	@ rm -rf dalgebra/__pycache__/*.dmp
 
-.PHONY: all install develop test coverage clean clean_doc doc doc-pdf release-audit
+.PHONY: all install develop test coverage clean clean_doc doc doc-pdf release-audit whitespace
 	

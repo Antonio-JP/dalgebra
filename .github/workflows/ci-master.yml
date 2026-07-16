@@ -5,21 +5,21 @@
 ##    - Testing --> run the tests in the documentation to guarantee the correctness in new version of the code.
 ####
 ##############################################################################################
-name: CI-Actions
+name: CI-Actions (Master)
 
 on: # only used on pushes or pull_request over the master branch
   push:
     branches: [ master ]
   pull_request:
-    branches: [ master, develop ]
+    branches: [ master ]
 
 ##############################################################################################
 ##############################################################################################
 
 jobs:
-  linting:    
+  linting:
     runs-on: ubuntu-latest
-    container: 
+    container:
         image: sagemath/sagemath-dev:latest
         options: --user root
     steps:
@@ -28,9 +28,9 @@ jobs:
       run: |
         sage -tox -e relint -- dalgebra
 
-  style:    
+  style:
     runs-on: ubuntu-latest
-    container: 
+    container:
         image: sagemath/sagemath-dev:latest
         options: --user root
     steps:
@@ -48,14 +48,31 @@ jobs:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
-    - name: Run release audit (warnings allowed)
-      run: |
-        python3 scripts/release_audit.py --warnings-as-ok
+    - name: Run release audit
+      run: >-
+        git status
+        || git config --system --add safe.directory "$GITHUB_WORKSPACE"
+        || python3 scripts/release_audit.py
+
+  todo-audit:
+    runs-on: ubuntu-latest
+    container:
+        image: sagemath/sagemath-dev:latest
+        options: --user root
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Checking all todos of this branch are fixed
+      run: >-
+        git status
+        || git config --system --add safe.directory "$GITHUB_WORKSPACE"
+        || python3 scripts/todo_audit.py --warnings
 
   # Job for running the automatic tests in Sagemath
   testing:
     runs-on: ubuntu-latest
-    container: 
+    container:
         image: sagemath/sagemath-dev:latest
         options: --user root
     steps:

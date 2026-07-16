@@ -18,8 +18,9 @@ r'''
     following code::
 
         sage: from dalgebra import *
-        sage: dQx = DRing(QQ[x], lambda p : p.derivative())
-        sage: sQx = DRing(QQ[x], lambda p : QQ[x](p)(x=QQ[x].gens()[0] + 1))
+        sage: Qx = QQ[x]
+        sage: dQx = DRing(QQ[x], lambda p : p.derivative(), types=["derivation"])
+        sage: sQx = DRing(QQ[x], [x+1], types=["homomorphism"])
 
     Once the rings are created, we can create elements within the ring and apply the corresponding operator::
 
@@ -32,7 +33,7 @@ r'''
 
     We can also create the same ring with both operators together::
 
-        sage: dsQx = DRing(QQ[x], lambda p : p.derivative(), lambda p : QQ[x](p)(x=QQ[x].gens()[0] + 1))
+        sage: dsQx = DRing(QQ[x], [1], [x+1], types=["derivation", "homomorphism"])
         sage: x = dsQx(x)
         sage: x.operation(operation=0)
         1
@@ -40,11 +41,11 @@ r'''
         x + 1
 
     However, these operators have no structure by themselves: `SageMath`_ is not able to distinguish the type
-    of the operators if they are defined using lambda expressions or callables. This can be seen by the fact that
-    the factory can not detect the equality on two identical rings::
+    of the operators if they are defined using lambda expressions or callables. However, sometimes the factory
+    will detect the equality on two identical rings::
 
-        sage: dQx is DRing(QQ[x], lambda p : p.derivative())
-        False
+        sage: dQx is DRing(QQ[x], Qx.derivation_module().gen())
+        True
 
     To avoid this behavior, we can set the types by providing an optional list called ``types`` whose elements are
     strings with values:
@@ -141,6 +142,7 @@ from __future__ import annotations
 import logging
 
 from collections.abc import Sequence
+from functools import lru_cache, partial
 from sage.categories.category import Category
 from sage.categories.commutative_additive_groups import CommutativeAdditiveGroups
 from sage.categories.commutative_rings import CommutativeRings
@@ -153,23 +155,24 @@ from sage.matrix.matrix0 import Matrix
 from sage.misc.abstract_method import abstract_method
 from sage.misc.cachefunc import cached_method
 from sage.misc.latex import latex
+from sage.rings.derivation import RingDerivationModule
 from sage.rings.fraction_field import FractionField_generic
 from sage.rings.fraction_field_element import FractionFieldElement
+from sage.rings.homset import RingHomset_generic
 from sage.rings.infinity import UnsignedInfinityRing
 from sage.rings.integer_ring import ZZ
 from sage.rings.rational_field import QQ
-from sage.rings.morphism import RingHomomorphism_im_gens
 from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
 from sage.rings.polynomial.polynomial_ring import PolynomialRing_generic
 from sage.rings.polynomial.multi_polynomial_ring import MPolynomialRing_base
 from sage.rings.quotient_ring import QuotientRing_generic
 from sage.rings.ring import Ring, CommutativeRing
-from sage.rings.derivation import RingDerivationModule
 from sage.structure.element import parent, Element
 from sage.structure.factory import UniqueFactory
 from sage.structure.parent import Parent
 from sage.symbolic.ring import SR
-from typing import Callable
+from typing import Any, Callable
+
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +218,19 @@ class DRings(Category):
         ### METHODS RELATED WITH THE OPERATORS
         ##########################################################
         ### 'generic'
+        @cached_method
+        def operators_module(self) -> RingHomset_generic:
+            r''''
+                Method to return the module of valid operations over the ring.
+
+                The operations that are valid are all additive morphisms over ``self``. This can be shown to be a ``self``-module,
+                meaning we can always add two additive morphisms and get an additive morphism, and also we can multiply
+                an additive morphism by an element of ``self`` to obtain a new additive morphism.
+
+                ::NO EXAMPLE::
+            '''
+            return self.Hom(self, category=_CommutativeAdditiveGroups)
+
         @abstract_method
         def operators(self) -> Sequence[Morphism]:
             r'''
@@ -256,9 +272,9 @@ class DRings(Category):
                 EXAMPLES::
 
                     sage: from dalgebra import *
-                    sage: dQx = DRing(QQ[x], lambda p : p.derivative())
-                    sage: sQx = DRing(QQ[x], lambda p : p(x=QQ[x].gens()[0] + 1))
-                    sage: sdQx = DRing(QQ[x], lambda p : p(x=QQ[x].gens()[0] + 1), lambda p : p.derivative())
+                    sage: dQx = DRing(QQ[x], lambda p : p.derivative(), types=("derivation",))
+                    sage: sQx = DRing(QQ[x], lambda p : p(x=QQ[x].gens()[0] + 1), types=("homomorphism",))
+                    sage: sdQx = DRing(QQ[x], lambda p : p(x=QQ[x].gens()[0] + 1), lambda p : p.derivative(), types=("homomorphism", "derivation"))
                     sage: p = QQ[x](x^3 - 3*x^2 + 3*x - 1)
                     sage: dQx.operation(p)
                     3*x^2 - 6*x + 3
@@ -334,9 +350,9 @@ class DRings(Category):
             r'''
                 Method to compute symbolically the inverse of an element given an operation.
 
-                This method (in contrast with :func:`inverse_operation`) can change the ring/field where the 
+                This method (in contrast with :func:`inverse_operation`) can change the ring/field where the
                 solution is searched in a controlled way. More precisely, thi method will create (if necessary) an extension
-                of all the operations in the field and compute an element such that the operation given in 
+                of all the operations in the field and compute an element such that the operation given in
                 ``operation`` applied to this new element return ``element``.
 
                 ::NO EXAMPLE::
@@ -725,7 +741,7 @@ class DRings(Category):
                 Similarly, this class offers access to homomorphisms and derivations.
 
                 When no skew-derivation is declared for a ring, an empty tuple is returned.
-                
+
                 ::NO EXAMPLE::
             '''
             return tuple([operator for (operator, ttype) in zip(self.operators(), self.operator_types()) if ttype == "skew"])
@@ -765,9 +781,134 @@ class DRings(Category):
                 raise IndexError("An index for the skew must be provided when having several skews")
             return self.skews()[skew](element)
 
+        ### 'shifts' vs 'skews'
+        def skew_to_shift(self, operation: int = 0) -> DRings.ParentMethods:
+            r'''Method to change a skew-derivation into a shift (::NO EXAMPLE::)'''
+            if self.operator_types()[operation] != "skew":
+                raise TypeError(f"Operator {operation} is not a skew-derivation.")
+            elif self.operators()[operation].factor() is None:
+                raise TypeError(f"Operator {operation} is not a skew-derivation with a constant factor.")
+
+            output = self._skew_to_shift(operation)
+            self._register_skew_to_shift(operation, output)
+            output._register_shift_to_skew(operation, self)
+
+            return output
+
+        def _skew_to_shift(self, operation: int) -> DRings.ParentMethods:
+            r'''Auxiliary method for :func:`skew_to_shift` that actually computes the new ring (::NO EXAMPLE::)'''
+            raise NotImplementedError(f"Method _skew_to_shift not yet implemented for {self.__class__}")
+
+        def _register_skew_to_shift(self, operation: int, output: DRings.ParentMethods):
+            r'''Auxiliary method that register the coercion between the ring and the equivalent with a shift. (::NO EXAMPLE::)'''
+            raise NotImplementedError(f"Method _register_skew_to_shift not yet implemented for {self.__class__}")
+
+        def shift_to_skew(self, operation: int = 0, factor: Element = 1) -> DRings.ParentMethods:
+            r'''Method to change a shift into a skew-derivation (::NO EXAMPLE::)'''
+            if self.operator_types()[operation] != "homomorphism":
+                raise TypeError(f"Operator {operation} is not a shift.")
+
+            output = self._shift_to_skew(operation, factor)
+            self._register_shift_to_skew(operation, output)
+            output._register_skew_to_shift(operation, self)
+
+            return output
+
+        def _shift_to_skew(self, operation: int, factor: Element = 1) -> DRings.ParentMethods:
+            r'''Auxiliary method for :func:`shift_to_skew` that actually computes the new ring (::NO EXAMPLE::)'''
+            raise NotImplementedError(f"Method _shift_to_skew not yet implemented for {self.__class__}")
+
+        def _register_shift_to_skew(self, operation: int, output: DRings.ParentMethods):
+            r'''Auxiliary method that register the coercion between the ring and the equivalent with a skew-derivation. (::NO EXAMPLE::)'''
+            raise NotImplementedError(f"Method _register_shift_to_skew not yet implemented for {self.__class__}")
+
         ##########################################################
         ### LINEAR ALGEBRA METHODS
         ##########################################################
+        def solve_linear_system_constant(self, system: Matrix, homogeneous: bool = True, operation: int = 0) -> tuple[tuple[DRings.ElementMethods], Matrix]:
+            r'''
+                Method to compute the constant solutions to a linear system
+
+                Given a linear system `(A|b)` over a field `F`, we can look for a set of constant solutions.
+                This type of solutions have an additional property: if `A \cdot c = b`, then for the given operation we
+                obtain `op(A) \cdot c = op(b)`.
+
+                Hence we can extend the system `(A|b)` to a bigger system. This process can be repeated indefinitely and
+                the dimension of solutions over `F` must stabilize at some point. Moreover, if we perform a gaussian elimination
+                of the system, we get a diagonal shape with 1s in the diagonal. It does not matter the type of operation we are
+                using, the operation over these rows will either generate a new pivot in the gaussian elimination or it will generate
+                a row of zeros.
+
+                When the system stabilizes, it means that new rows never generate new pivots, hence, they are already constant
+                rows. Hence the constant solutions over the stabilized system are exactly the constant solutions to the original
+                system.
+
+                NOTE: In the case of working with polynomials, this is equivalent to taking monomials and extending the system directly with
+                the coefficients of the monomials (see :func:`system_for_constant_solutions`), and sometimes this is more efficient than computing
+                the stabilized system.
+
+                INPUT:
+
+                * ``system``: the system of the matrix `(A|b)`.
+                * ``homogeneous``: if ``True``, the system is considered homogeneous, (i.e., ``system`` is `(A)`)
+
+                OUTPUT:
+
+                A pair `(v_0, M)` where `v_0` is a particular constant solution to the system and `M`
+                is a matrix such that `v = v_0 + M*c` is the general solution to the system for any constant vector `c`.
+
+                TODO (unassigned): put some tests
+
+                ::NO EXAMPLE::
+            '''
+            logger.debug(f"[SLSC] Solving linear system for constant solutions")
+            logger.debug(f"[SLSC] Checking the base ring of the matrix is a field")
+            if not system.parent().base_ring().is_field():
+                return self.solve_linear_system_constant(system.change_ring(system.parent().base_ring().fraction_field()), homogeneous, operation)
+            system = matrix([row for row in system]) # we create a copy
+
+            logger.debug(f"[SLSC] Computing normal form of the matrix")
+            system.echelonize()
+            ncols = system.ncols()
+
+            if (not homogeneous) and any(row[-1] != 0 and all(el == 0 for el in row[:-1]) for row in system): # checking no solution
+                logger.debug(f"[SLSC] The system is inconsistent, returning None")
+                raise ValueError(f"The system is inconsistent, no solution exists.")
+            system = matrix([row for row in system if any(el != 0 for el in row)]) # removing zero rows -> redundant equations
+
+            if system.nrows() == 0: # No equations remain: anything is a solution
+                if homogeneous:
+                    return tuple(self.zero() for _ in range(ncols)), matrix.identity(self, ncols)
+                else:
+                    return tuple(self.zero() for _ in range(ncols-1)), matrix.identity(self, ncols-1)
+
+            logger.debug(f"[SLSC] We perform the extension in case we need")
+            current_rank = system.rank()
+            old_rank = system.ncols()
+            while current_rank != old_rank:
+                old_rank = current_rank
+                system = matrix([row for row in system] + [[el.operation(operation) for el in row] for row in system.rows()])
+                system.echelonize()
+                current_rank = system.rank()
+
+                if (not homogeneous) and any(row[-1] != 0 and all(el == 0 for el in row[:-1]) for row in system): # checking no solution
+                    logger.debug(f"[SLSC] The system is inconsistent, returning None")
+                    raise ValueError(f"The system is inconsistent, no solution exists.")
+                system = matrix([row for row in system if any(el != 0 for el in row)]) # removing zero rows -> redundant equations
+
+            logger.debug(f"[SLSC] The system has stabilized, computing the general solution")
+            assert all(all(el.d_constant(operation) for el in row) for row in system.rows()), "The system has not stabilized, there are non-constant rows."
+
+            if not homogeneous:
+                lin_part = system[:,:-1]
+                inhom_part = system[:,-1]
+
+                particular_solution = lin_part.solve_right(inhom_part)
+                kernel = lin_part.right_kernel_matrix()
+                return tuple(particular_solution.column(0)), kernel
+            else:
+                return tuple(self.zero() for _ in range(system.ncols())), system.right_kernel_matrix()
+
         def system_for_constant_solutions(self, system, homogeneous=True):
             r'''
                 Method that extends a linear system for computing constant solutions.
@@ -1227,8 +1368,87 @@ class DRingFactory(UniqueFactory):
 
         A :class:`DRing_Wrapper` with the new d-ring.
 
-        ::NO EXAMPLE::
+        EXAMPLES FOR DIFFERENCE RINGS::
+
+            sage: from dalgebra import *
+            sage: R.<x,y> = QQ[] # multivariate polynomial
+            sage: h = R.Hom(R)([x, y+x]) # a homomorphism
+            sage: DR = DRing(R, h, types=["homomorphism"]) # we create a wrapped ring with a homomorphism
+            sage: DR
+            Difference Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (Ring endomorphism of Multivariate Polynomial Ring in x, y over Rational Field
+              Defn: x |--> x
+                    y |--> x + y,)]
+            sage: DR2 = DRing(R, [x, y+x], types=["homomorphism"]) # we create the same object providing the list of images
+            sage: DR is DR2
+            True
+
+        EXAMPLES FOR DIFFERENTIAL RINGS::
+
+            sage: dx, dy = R.derivation_module().gens() # we get the derivations
+            sage: DR = DRing(R, dx + x*dy, types=["derivation"]) # we create a wrapped ring with a derivation
+            sage: DR
+            Differential Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (d/dx + x*d/dy,)]
+            sage: DR2 = DRing(R, [1, x], types=["derivation"]) # we create the same object providing the list of images
+            sage: DR is DR2
+            True
+
+        EXAMPLES FOR SKEW-DIFFERENTIAL RINGS::
+
+            sage: mod = R.derivation_module(twist=h) # we create a wrapped ring with a skew-derivation
+            sage: DR = DRing(R, mod(3), types=["skew"]) # we create a wrapped ring with a skew-derivation
+            sage: DR
+            Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (3*([x |--> x, y |--> x + y] - id),)]
+            sage: DR.operators()[0].factor()
+            3
+            sage: DR2 = DRing(R, [(x, 0), (x+y, 3*x)], types=["skew"]) # we create the same object providing the list of images
+            sage: DR is DR2
+            True
+            sage: DR3 = DRing(R, [(x, x), (x+y, x)], types=["skew"]) # we create the same object providing the list of images
+            Traceback (most recent call last):
+            ...
+            ValueError: Inconsistent images for the skew-derivation: we want x -> x, but got 0
+            sage: DR4 = DRing(R, [(x, 1), (y, x)], types=["skew"]) # we create a derivation as a skew-operation
+            sage: DR4.is_differential()
+            True
+            sage: from dalgebra.dring import DerivationMap
+            sage: isinstance(DR4.operators()[0], DerivationMap)
+            True
+            sage: print(DR4.operators()[0].factor())
+            None
+
+        EXAMPLES FOR MULTIPLE OPERATIONS::
+
+            sage: DR = DRing(R, h, dx + x*dy, types=["homomorphism", "derivation"]) # we create a wrapped ring with a homomorphism and a derivation
+            sage: DR
+            Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (Ring endomorphism of Multivariate Polynomial Ring in x, y over Rational Field
+              Defn: x |--> x
+                    y |--> x + y, d/dx + x*d/dy)]
+            sage: DR2 = DRing(R, [x, y+x], [1, x], types=["homomorphism", "derivation"]) # we create the same object providing the list of images
+            sage: DR is DR2
+            True
+            sage: DR3 = DRing(DRing(R, h, types=["homomorphism"]), [1,x], types=["derivation"]) # we create the same object providing the list of images
+            sage: DR is DR3
+            True
     '''
+    @staticmethod
+    def hom_from_callable(base, func):
+        r'''Auxiliary method for the wrapping of a homomorphism from a callable element (::NO EXAMPLE::)'''
+        if base.ngens() > 0 and (1 not in base.gens()):
+            try:
+                base_map = DRingFactory.hom_from_callable(base.base(), func)
+            except ValueError:
+                base_map = None
+        elif 1 in base.gens():
+            return base.hom(base)
+        else:
+            base_map = None
+
+        if base_map is not None and base_map == base.base().hom(base.base()): # if identity, we remove extra information
+            base_map = None
+
+        hom_set = base.Hom(base)
+        return hom_set([base(func(gen)) for gen in base.gens()], base_map=base_map)
+
     def create_key(self, base : CommutativeRing, *operators : Callable, **kwds):
         r'''Method to create a key for the factory of D-rings with operators. (::NO EXAMPLE::)'''
         # checking the arguments
@@ -1240,10 +1460,10 @@ class DRingFactory(UniqueFactory):
         operators = list(operators)
         types = list(kwds.pop("types", len(operators)*["none"]))
 
-        if isinstance(base, DRing_Wrapper):
-            operators = list(base.construction()[0].operators) + operators
-            types = list(base.construction()[0].types) + types
-            base = base.wrapped
+        if isinstance(base, DRing_Wrapper): # we can extend a DRing_Wrapper by concatenating the new operators to the previous ones
+            operators = [el.to_sage() for el in base.operators()] + operators
+            types = list(base.operator_types()) + types
+            base = base.to_sage()
 
         # we convert the input into a common standard to create an appropriate key
         for (i, (operator, ttype)) in enumerate(zip(operators, types)):
@@ -1254,44 +1474,21 @@ class DRingFactory(UniqueFactory):
                 operator = lambda v : _operator[base.gens().index(base(v))]
 
             if ttype == "none":
-                ## We decide the structure depending on the type of object
-                if operator in base.Hom(base): # it is an homomorphism - we do nothing
+                ## If no type is given, we can not do more to guess
+                ## We check the operator is not just a callable
+                if operator == "forward": # special case for the forward difference operator
+                    logging.warning("The use of the forward derivation is only necessary when we want to treat the zero morphism as a skew-derivation.")
+                    types[i] = "skew" # we force it to be skew-derivation
+                elif operator in base.Hom(base):
                     types[i] = "homomorphism"
-                    new_operator = operator
-                elif isinstance(parent(operator), RingDerivationModule):
-                    if operator.parent().twisting_morphism() is None: # derivation without twist
-                        new_operator = DerivationMap(
-                            base,
-                            operator
-                        )
-                        types[i] = "derivation"
-                    else:
-                        new_operator = SkewMap(
-                            base,
-                            operator.parent().twisting_morphism(),
-                            operator
-                        )
-                        types[i] = "skew"
-                elif isinstance(operator, Callable):
-                    new_operator = AdditiveMap(
-                        base,
-                        operator
-                    )
+                elif isinstance(operator.parent(), RingDerivationModule):
+                    types[i] = "derivation" if operator.parent().twisting_morphism() in (None, operator.parent().hom(operator.parent())) else "skew"
                 else:
-                    raise TypeError(f"All operators must be callables. Found {operator}")
+                    raise ValueError(f"Type for {operator} can not be obtained from its structure")
+
+                new_operator = operator
             elif ttype == "homomorphism":
-                def hom_from_callable(base, func):
-                    r'''Auxiliary method for the wrapping of a homomorphism from a callable element (::NO EXAMPLE::)'''
-                    if base.ngens() > 0 and (1 not in base.gens()):
-                        try:
-                            base_map = hom_from_callable(base.base(), func)
-                        except ValueError:
-                            base_map = None
-                    else:
-                        base_map = None
-                    hom_set = base.Hom(base)
-                    return hom_set([base(func(gen)) for gen in base.gens()], base_map=base_map)
-                new_operator = hom_from_callable(base, operator)
+                new_operator = DRingFactory.hom_from_callable(base, operator)
             elif ttype == "derivation":
                 ## We distinguish two cases:a quotient ring or a normal ring
                 if isinstance(base, QuotientRing_generic): # derivation module not implemented, we do a lifting
@@ -1301,16 +1498,39 @@ class DRingFactory(UniqueFactory):
                 else:
                     der_module = base.derivation_module()
                     to_sum = tuple((base(operator(base_gen)), der_gen) for (base_gen, der_gen) in zip(base.gens(),der_module.gens()))
-                new_operator = DerivationMap(
-                    base,
-                    sum((im_gen*der_gen for (im_gen, der_gen) in to_sum if im_gen != 0), der_module.zero())
-                )
+                new_operator = sum((im_gen*der_gen for (im_gen, der_gen) in to_sum if im_gen != 0), der_module.zero())
             elif ttype == "skew":
-                if not isinstance(parent(operator), RingDerivationModule):
-                    raise NotImplementedError("Building skew-derivation from callable not implemented")
-                twist = operator.parent().twisting_morphism()
-                twist = base.Hom(base).one() if twist is None else twist
-                new_operator = SkewMap(base, twist, operator)
+                if isinstance(parent(operator), RingDerivationModule):
+                    new_operator = operator
+                elif operator == "forward": # special case for the forward difference operator
+                    logging.warning("The use of the forward derivation is only necessary when we want to treat the zero morphism as a skew-derivation.")
+                    new_operator = operator
+                else: # we try to get the operator from the list-type input
+                    imgs_gens = [operator(g) for g in base.gens()]
+                    imgs_gens = [(g, imgs_gens[i]) if not isinstance(imgs_gens[i], (tuple, list)) else imgs_gens[i] for (i,g) in enumerate(base.gens())]
+                    twists_imgs = [img[0] for img in imgs_gens]
+                    der_imgs = [img[1] for img in imgs_gens]
+                    ## We have here a list with the image of each generator by its twist and the image of the generator by the operator
+                    twist = DRingFactory.hom_from_callable(base, lambda v : twists_imgs[base.gens().index(base(v))])
+
+                    if twist == base.hom(base): # this is a simple derivation
+                        new_operator = sum((im_gen*der_gen for (im_gen, der_gen) in zip(der_imgs, base.derivation_module().gens()) if im_gen != 0), base.derivation_module().zero())
+                        types[i] = "derivation" # we change the type
+                    else:
+                        module = base.derivation_module(twist=twist) # module of skewed derivations
+                        for g, dg in zip(base.gens(), der_imgs):
+                            diff = twist(g) - g
+                            if diff != 0:
+                                factor = dg / diff
+                                if factor in base:
+                                    new_operator = module(base(factor))
+                                    break
+                        else:
+                            raise ValueError("Impossible error: the twist seems to be the identity or the factor is outside the base ring.")
+                        ## We check all gens satisfies the skew-derivation property
+                        for g, dg in zip(base.gens(), der_imgs):
+                            if new_operator(g) != dg:
+                                raise ValueError(f"Inconsistent images for the skew-derivation: we want {g} -> {dg}, but got {new_operator(g)}")
 
             if new_operator != operator:
                 operators[i] = new_operator
@@ -1320,8 +1540,11 @@ class DRingFactory(UniqueFactory):
         r'''Method to create an element from a key (::NO EXAMPLE::)'''
         base, operators, types = key
 
-        if isinstance(base, FractionField_generic):
-            return DRing(base.base(), *operators, types=types).fraction_field()
+        try:
+            if isinstance(base, FractionField_generic):
+                return DRing(base.base(), *operators, types=types).fraction_field()
+        except TypeError: # can not be done from the base ring
+            pass
 
         return DRing_Wrapper(base, *operators, types=types)
 
@@ -1373,7 +1596,7 @@ def DifferenceRing(base: CommutativeRing, *operators : Callable):
 ####################################################################################################
 class DRing_WrapperElement(Element):
     r'''
-        Class for the elements of a wrapped ring. 
+        Class for the elements of a wrapped ring.
 
         It implements the methods for a DRing element by preserving the operations of the wrapped element
         and ensuring it behaves properly with other classes of :mod:`dalgebra`.
@@ -1462,10 +1685,9 @@ class DRing_WrapperElement(Element):
         else:
             return self.wrapped == x
 
-    def __ne__(self, x) -> bool: 
+    def __ne__(self, x) -> bool:
         r'''Magic method for inequality operator. (::NO EXAMPLE::)'''
         return not (self == x)
-
 
     ## Other methods from rings and element
     def divides(self, other) -> bool:
@@ -1484,10 +1706,14 @@ class DRing_WrapperElement(Element):
             if numer.parent() == self.parent().wrapped:
                 destiny = self.parent()
             else:
-                destiny = DRing(numer.parent(), *[operator.function for operator in self.parent().operators()], types=self.parent().operator_types())
+                try:
+                    destiny = DRing(numer.parent(), *[operator.function for operator in self.parent().operators()], types=self.parent().operator_types())
+                except Exception:
+                    destiny = self.parent()
             return destiny.element_class(destiny, numer)
         except Exception as e:
             raise AttributeError(f"'numerator' not an attribute for {self.__class__}. Reason: {e}")
+
     def denominator(self):
         r'''Method to get the denominator of an element. (::NO EXAMPLE::)'''
         try:
@@ -1495,7 +1721,10 @@ class DRing_WrapperElement(Element):
             if denom.parent() == self.parent().wrapped:
                 destiny = self.parent()
             else:
-                destiny = DRing(denom.parent(), *[operator.function for operator in self.parent().operators()], types=self.parent().operator_types())
+                try:
+                    destiny = DRing(denom.parent(), *[operator.function for operator in self.parent().operators()], types=self.parent().operator_types())
+                except Exception:
+                    destiny = self.parent()
             return destiny.element_class(destiny, denom)
         except Exception as e:
             raise AttributeError(f"'denominator' not an attribute for {self.__class__}. Reason: {e}")
@@ -1566,8 +1795,8 @@ class DRing_WrapperElement(Element):
 
             ## We now know that R is a subring of S. We need to build the order is S to make the reduction
             extra = [el for el in vars_in_S if el not in vars_in_R]
-            T = PolynomialRing(S.base_ring(), 
-                               extra + vars_in_R, 
+            T = PolynomialRing(S.base_ring(),
+                               extra + vars_in_R,
                                order=TermOrder("deglex", len(extra))+R.term_order() if len(extra) > 0 else R.term_order()
             )
             output = S(ideal.change_ring(T).reduce(T(self.wrapped)))
@@ -1580,7 +1809,7 @@ class DRing_WrapperElement(Element):
         return self.wrapped._im_gens_(codomain, im_gens, base_map=base_map)
 
     def is_unit(self) -> bool:
-        r'''Overriden method for checking if an element is a unit (::NO EXAMPLE::)'''
+        r'''Overridden method for checking if an element is a unit (::NO EXAMPLE::)'''
         return self.wrapped.is_unit()
 
     def __getattr__(self, attr):
@@ -1620,33 +1849,33 @@ class DRing_WrapperElement(Element):
     ## Other magic methods
     def __call__(self, *args, **kwds):
         r'''
-            Magic method for calling. 
-            
+            Magic method for calling.
+
             It uses the __call__ method for the wrapped element. It guarantees the output to be in self.parent()
-            
+
             ::NO EXAMPLE::
         '''
         out = self.wrapped(*args, **kwds)
         if out in self.parent().wrapped:
             return self.parent()(out)
         return out
-    
+
     def __bool__(self) -> bool:
         r'''Magic method for boolean evaluation. It uses the __bool__ method for the wrapped element. (::NO EXAMPLE::)'''
         return bool(self.wrapped)
-    
+
     def __hash__(self) -> int:
         r'''Magic method for hashing. It uses the __hash__ method for the wrapped element. (::NO EXAMPLE::)'''
         return hash(self.wrapped)
-    
+
     def __str__(self) -> str:
         r'''Magic method for string representation. It uses the __str__ method for the wrapped element. (::NO EXAMPLE::)'''
         return str(self.wrapped)
-    
+
     def __repr__(self) -> str:
         r'''Magic method for representation. It uses the __repr__ method for the wrapped element. (::NO EXAMPLE::)'''
         return repr(self.wrapped)
-    
+
     def _latex_(self) -> str:
         r'''Magic method for LaTeX representation. It uses the _latex_ method for the wrapped element. (::NO EXAMPLE::)'''
         return latex(self.wrapped)
@@ -1683,52 +1912,11 @@ class DRing_Wrapper(Parent):
         category=None
     ):
         #########################################################################################################
-        ### CHECKING THE ARGUMENTS
+        ### CHECKING THE ARGUMENT 'base'
         ### 'base'
         if base not in _CommutativeRings:
             raise TypeError("Only commutative rings can be wrapped as DRing")
-
-        ### 'operators'
-        if len(operators) == 1 and isinstance(operators[0], (list,tuple)):
-            operators = operators[0]
-        if any(not isinstance(operator, Morphism) for operator in operators):
-            raise TypeError("All the given operators must be Maps")
-        if any(operator.domain() != operator.codomain() or operator.domain() != base for operator in operators):
-            raise TypeError("The operators must bu maps from and to the commutative ring given by 'base'")
-
-        ### 'types'
-        if types is None: # we compute the types using the maps
-            types = []
-            for operator in operators:
-                if isinstance(operator, DerivationMap):
-                    types.append("derivation")
-                elif isinstance(operator, SkewMap):
-                    types.append("skew")
-                elif operator.category_for().is_subcategory(_CommutativeRings):
-                    types.append("homomorphism")
-                else:
-                    types.append("none")
-        else: # we check the operators behave as requested
-            if not isinstance(types, (list, tuple)) or len(types) != len(operators):
-                raise TypeError("The types must be a list of the same length of the operators")
-            for operator, ttype in zip(operators, types):
-                if ttype == "none":
-                    if not operator.category_for().is_subcategory(_CommutativeAdditiveGroups):
-                        raise ValueError(f"An operator invalid for type 'none' -> {operator}")
-                elif ttype == "homomorphism":
-                    if not operator.category_for().is_subcategory(_CommutativeRings):
-                        raise ValueError(f"An operator invalid for type 'homomorphism' -> {operator}")
-                elif ttype == "derivation":
-                    if not isinstance(operator, DerivationMap):
-                        raise ValueError(f"An operator invalid for type 'derivation' -> {operator}")
-                elif ttype == "skew":
-                    if not isinstance(operator, SkewMap):
-                        raise ValueError(f"An operator invalid for type 'skew' -> {operator}")
-                else:
-                    raise ValueError(f"Invalid type provided -> {ttype}")
-
-        self.__types = tuple(types)
-        self.__cached_pushouts = dict()
+        self.__wrapped = base
 
         #########################################################################################################
         # CREATING CATEGORIES
@@ -1737,20 +1925,56 @@ class DRing_Wrapper(Parent):
             categories += list(category)
         elif (category is not None):
             categories.append(category)
-
-        #########################################################################################################
-        ### CALLING THE SUPER AND ARRANGING SOME CONVERSIONS
-        self.__wrapped = base
         super().__init__(base.base(), category=tuple(categories))
 
+        #########################################################################################################
+        ### CHECKING THE ARGUMENT 'operators'
+        if len(operators) == 1 and isinstance(operators[0], (list,tuple)):
+            operators = operators[0]
+
+        operators : tuple[AdditiveMap] = tuple([WrappedMap(self, operator) for operator in operators])
+
+        #########################################################################################################
+        ### CHECKING THE ARGUMENT 'types'
+        ## We ensure the list of types is created
+        types = types if types is not None else len(operators)*["none"]
+        ## We fill the information for the "none" cases
+        types = [
+            t if t != "none" else "homomorphism" if op.is_homomorphism() else "derivation" if op.is_derivation() else "skew" if op.is_skew() else "none"
+            for (op, t) in zip(operators, types)
+        ]
+        for (op, t) in zip(operators, types):
+            if t == "homomorphism" and not op.is_homomorphism():
+                raise ValueError(f"Type 'homomorphism' is not compatible with operator {op}")
+            elif t == "derivation" and not op.is_derivation():
+                raise ValueError(f"Type 'derivation' is not compatible with operator {op}")
+            elif t == "skew" and not op.is_skew():
+                raise ValueError(f"Type 'skew' is not compatible with operator {op}")
+            elif t not in ("none", "homomorphism", "derivation", "skew"):
+                raise ValueError(f"Invalid type {t} for operator {op}")
+        self.__operators = operators
+        self.__types = tuple(types)
+
+        #########################################################################################################
+        ### OTHER ATTRIBUTES
+        self.__cached_pushouts = dict()
+        self.__linear_operator_ring = None
+        self.__fraction_field : DFractionField = None
+        self.__constant = [None] * len(self.__operators)
+
+        #########################################################################################################
+        ### COERCION AND CONVERSION MORPHISMS
         # registering conversion to simpler structures
         current = self.__wrapped
         morph = DRing_Wrapper_SimpleMorphism(self, current)
-        current.register_conversion(morph)
-        while current.base() != current:
-            current = current.base()
-            morph = DRing_Wrapper_SimpleMorphism(self, current)
+        try:
             current.register_conversion(morph)
+            while current.base() != current:
+                current = current.base()
+                morph = DRing_Wrapper_SimpleMorphism(self, current)
+                current.register_conversion(morph)
+        except AssertionError:
+            pass # conversion already registered
 
         # registering coercion into its ring of linear operators
         try:
@@ -1760,28 +1984,41 @@ class DRing_Wrapper(Parent):
         except Exception:
             pass
 
-        #########################################################################################################
-        ### CREATING THE NEW OPERATORS FOR THE CORRECT STRUCTURE
-        self.__operators : tuple[WrappedMap] = tuple([WrappedMap(self, operator) for operator in operators])
-
-        #########################################################################################################
-        ### CREATING CACHED VARIABLES
-        self.__linear_operator_ring = None
-        self.__fraction_field : DFractionField = None
-        self.__constant = [None] * len(self.__operators)
-
     @property
-    def wrapped(self) -> CommutativeRing: 
+    def wrapped(self) -> CommutativeRing:
         r'''Property to get the wrapped ring. (::NO EXAMPLE::)'''
         return self.__wrapped
 
-    def operators(self) -> tuple[WrappedMap]: 
+    def operators(self) -> tuple[AdditiveMap]:
         r'''Method to get the list of operations in the wrapped ring. (::NO EXAMPLE::)'''
         return self.__operators
 
-    def operator_types(self) -> tuple[str]: 
+    def operator_types(self) -> tuple[str]:
         r'''Method to get the types of the operations in the wrapped ring. (::NO EXAMPLE::)'''
         return self.__types
+
+    def _skew_to_shift(self, operation: int = 0) -> DRing_Wrapper:
+        r'''Auxiliary method to convert a skew derivation into a shift operator. (::NO EXAMPLE::)'''
+        operators = [el.to_sage() if i != operation else el.twist.to_sage() for i, el in enumerate(self.operators())]
+        types = [el if i != operation else "homomorphism" for i, el in enumerate(self.operator_types())]
+        return DRing(self.wrapped, *operators, types=types) # coercion is inherent because of the wrapped ring being the same
+
+    def _register_skew_to_shift(self, _: int, __: DRing_Wrapper) -> None:
+        r'''Auxiliary method to register the conversion of a skew derivation into a shift operator. (::NO EXAMPLE::)'''
+        pass # There is nothing to do - everything works automatically
+
+    def _shift_to_skew(self, operation: int = 0, factor: Element = 1) -> DRing_Wrapper:
+        r'''Auxiliary method to convert a shift operator into a skew derivation. (::NO EXAMPLE::)'''
+        if factor != 1:
+            raise NotImplementedError("The factor for the skew derivation must be 1.")
+
+        operators = [el.to_sage() if i != operation else "forward" for i, el in enumerate(self.operators())]
+        types = [el if i != operation else "skew" for i, el in enumerate(self.operator_types())]
+        return DRing(self.wrapped, *operators, types=types) # coercion is inherent because of the wrapped ring being the same
+
+    def _register_shift_to_skew(self, _: int, __: DRing_Wrapper) -> None:
+        r'''Auxiliary method to register the conversion of a shift operator into a skew derivation. (::NO EXAMPLE::)'''
+        pass # There is nothing to do - everything works automatically
 
     def add_constants(self, *new_constants: str) -> DRing_Wrapper:
         r'''
@@ -1790,7 +2027,7 @@ class DRing_Wrapper(Parent):
             The method takes care of checking how to add the new constants with the following premise: we keep the type of
             algebraic structure of the wrapped ring as much as possible.
 
-            ::NO EXAMPLE::    
+            ::NO EXAMPLE::
         '''
         from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
         ## We first try to see if the wrapped ring/field was a polynomial ring or not
@@ -1861,17 +2098,17 @@ class DRing_Wrapper(Parent):
 
     def set_constant(self, ring: Parent, operation: int = 0):
         r'''
-            Method that allows to set a new ring or field as a set of constants for a given operation. 
+            Method that allows to set a new ring or field as a set of constants for a given operation.
 
             WARNING: This method does not check the coherence of the data provided. This method should only be used
             when the user if completely sure of its actual meaning.
 
-            ::NO EXAMPLE::    
+            ::NO EXAMPLE::
         '''
         self.__constant[operation] = ring
 
     def _lcm_denominators(self, *_: DRing_WrapperElement) -> DRing_WrapperElement:
-        r'''Auxiliry implementation of the method for computing the LCM of a set of elements. (::NO EXAMPLE::)'''
+        r'''Auxiliary implementation of the method for computing the LCM of a set of elements. (::NO EXAMPLE::)'''
         return self.one()
 
     def linear_operator_ring(self):
@@ -1888,6 +2125,8 @@ class DRing_Wrapper(Parent):
 
             If more than one is present, we use a subindex enumerating them.
 
+            TODO (pseudo): change the use of ore_algebra to inner structures
+
             EXAMPLES::
 
                 sage: from dalgebra import *
@@ -1900,7 +2139,9 @@ class DRing_Wrapper(Parent):
                 sage: B.<x,y> = QQ[]; dx,dy = B.derivation_module().gens()
                 sage: s = B.Hom(B)([x+1,y-1])
                 sage: R = DifferenceRing(DifferentialRing(B, dx, dy), s); R
-                Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (d/dx, d/dy, Hom({x: x + 1, y: y - 1}))]
+                Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (d/dx, d/dy, Ring endomorphism of Multivariate Polynomial Ring in x, y over Rational Field
+                  Defn: x |--> x + 1
+                        y |--> y - 1)]
                 sage: R.linear_operator_ring()
                 Multivariate Ore algebra in D_0, D_1, S over Multivariate Polynomial Ring in x, y over Rational Field
 
@@ -1919,7 +2160,9 @@ class DRing_Wrapper(Parent):
 
                 sage: ns = B.Hom(B)([x^2, y^2])
                 sage: T = DifferenceRing(DifferentialRing(B, dx, y*dy), ns); T
-                Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (d/dx, y*d/dy, Hom({x: x^2, y: y^2}))]
+                Ring [[Multivariate Polynomial Ring in x, y over Rational Field], (d/dx, y*d/dy, Ring endomorphism of Multivariate Polynomial Ring in x, y over Rational Field
+                  Defn: x |--> x^2
+                        y |--> y^2)]
                 sage: T.all_operators_commute()
                 False
                 sage: T.linear_operator_ring()
@@ -1941,7 +2184,8 @@ class DRing_Wrapper(Parent):
             base_ring = self.wrapped
 
             operators = []
-            def zero(_): 
+
+            def zero(_):
                 r'''Zero function (::NO EXAMPLE::)'''
                 return 0
             for operator, ttype in zip(self.operators(), self.operator_types()):
@@ -1950,7 +2194,7 @@ class DRing_Wrapper(Parent):
                 elif ttype == "derivation":
                     operators.append((f"D{f'_{self.derivations().index(operator)}' if self.nderivations() > 1 else ''}", base_ring.Hom(base_ring).one(), operator.function))
                 elif ttype == "skew":
-                    operators.append((f"K{f'_{self.skews().index(operator)}' if self.nskews() > 1 else ''}", operator.function.twist, operator.function))
+                    operators.append((f"K{f'_{self.skews().index(operator)}' if self.nskews() > 1 else ''}", operator.twist.to_sage(), operator.to_sage()))
 
             self.__linear_operator_ring = OreAlgebra(self.wrapped, *operators)
         return self.__linear_operator_ring
@@ -1960,11 +2204,11 @@ class DRing_Wrapper(Parent):
         ## No need to create the conversion morphism because they already exist
         return self.wrapped
 
-    def is_integral_domain(self, proof: bool = False) -> bool: 
+    def is_integral_domain(self, proof: bool = False) -> bool:
         r'''Checks whether a ring is an integral domain or not. (::NO EXAMPLE::)'''
         return self.wrapped.is_integral_domain(proof=proof)
 
-    def is_field(self, proof: bool = False) -> bool: 
+    def is_field(self, proof: bool = False) -> bool:
         r'''Checks whether a ring is a field or not. (::NO EXAMPLE::)'''
         return self.wrapped.is_field(proof=proof)
 
@@ -1978,6 +2222,10 @@ class DRing_Wrapper(Parent):
             except Exception as e:
                 raise NotImplementedError(f"[inverse_operation] Inverses not implemented in general. Moreover: {e}")
         elif self.operator_types()[operator] == "derivation":
+            sage_op = self.operators()[operator].to_sage()
+            if sage_op in sage_op.parent().gens(): # partial derivative w.r.t. a variable
+                index = sage_op.parent().gens().index(sage_op)
+                return self(element.wrapped.polynomial(self.gens()[index].wrapped).integral())
             if self.operators()[operator].function.function == 0: # all are constants
                 if element == 0:
                     return element
@@ -2063,7 +2311,7 @@ class DRing_Wrapper(Parent):
     def _coerce_map_from_(self, S):
         r'''Implementation of coercion map for another parent (::NO EXAMPLE::)'''
         if isinstance(S, DRing_Wrapper):
-            return self._coerce_map_from_(S.wrapped) ## TODO (unassigned): WARNING: THIS DOES NOT CHECK FOR CORRECTNESS IN OPERATIONS
+            return self._coerce_map_from_(S.wrapped)
         return self.wrapped == S or self.wrapped._coerce_map_from_(S) is not None
 
     def _element_constructor_(self, x) -> DRing_WrapperElement:
@@ -2078,12 +2326,12 @@ class DRing_Wrapper(Parent):
         return self.element_class(self, self.wrapped(x))
 
     def _is_valid_homomorphism_(self, codomain, im_gens, base_map=None) -> bool:
-        r'''Reimplementation of the wrapped method _is_valid_homomorphism_. (::NO EXAMPLE::)'''
+        r'''Overridden implementation of the wrapped method _is_valid_homomorphism_. (::NO EXAMPLE::)'''
         return self.wrapped._is_valid_homomorphism_(codomain, im_gens, base_map)
 
     def construction(self) -> DRingFunctor:
         r'''Returns the construction functor to build this wrapped ring (::NO EXAMPLE::)'''
-        return DRingFunctor([operator.function for operator in self.operators()], self.operator_types()), self.wrapped
+        return DRingFunctor(self.operators(), self.operator_types()), self.wrapped
 
     def _pushout_(self, other):
         r'''Auxiliary implementation of the pushout for wrapped rings (::NO EXAMPLE::)'''
@@ -2126,13 +2374,13 @@ class DRing_Wrapper(Parent):
             raise TypeError(f"Polynomial ring structure only implemented when the wrapped ring is a polynomial ring. Found {self.wrapped}")
         elif any(any(not self(g).d_constant(i) for i in range(self.noperators())) for g in gens):
             raise ValueError(f"All the provided generators must be constants for all the operators. Found {gens}")
-        
+
         varnames = [str(g) for g in self.gens()]
         gens = [str(g) for g in gens]
 
         if any(g not in varnames for g in gens):
             raise ValueError(f"All the provided generators must be among the generators of the wrapped ring. Found {gens} and {varnames}")
-        
+
         rem_varnames = [v for v in varnames if v not in gens]
 
         if len(rem_varnames) == 0:
@@ -2172,7 +2420,7 @@ class DRing_Wrapper(Parent):
             self.register_coercion(DRing_Wrapper_FromPolyRingMorphism(self, *gens))
 
         return ring
-        
+
     # Rings methods
     def fraction_field(self):
         r'''Builds the fraction field of a wrapped ring/field. (::NO EXAMPLE::)'''
@@ -2212,10 +2460,21 @@ class DRing_Wrapper(Parent):
         raise AttributeError(f"{self.__class__} object has no attribute {attr}")
 
     ## Representation methods
+    def __hash__(self) -> int:
+        r'''Magic method to compute the hash of the wrapped ring. (::NO EXAMPLE::)'''
+        return hash(self.wrapped)
+
     def __repr__(self) -> str:
         r'''Magic method to represent the wrapped ring. (::NO EXAMPLE::)'''
-        begin = "Differential " if self.is_differential() else "Difference " if self.is_difference() else ""
-        return f"{begin}Ring [[{self.wrapped}], {repr(self.operators())}]"
+        try:
+            begin = "Differential " if self.is_differential() else "Difference " if self.is_difference() else ""
+
+            operators = repr(self.operators())
+        except AttributeError:
+            begin = "D-"
+            operators = "with operations"
+
+        return f"{begin}Ring [[{self.wrapped}], {operators}]"
 
     def __str__(self) -> str:
         r'''Magic method to represent the wrapped ring. (::NO EXAMPLE::)'''
@@ -2223,13 +2482,20 @@ class DRing_Wrapper(Parent):
 
     def _latex_(self) -> str:
         r'''Magic method to represent the wrapped ring in LaTeX. (::NO EXAMPLE::)'''
-        return "".join((
-            r"\left(",
-            latex(self.wrapped),
-            ", ",
-            latex(self.operators()) if self.noperators() > 1 else latex(self.operators()[0]),
-            r"\right)"
-        ))
+        try:
+            return "".join((
+                r"\left(",
+                latex(self.wrapped),
+                ", ",
+                latex(self.operators()) if self.noperators() > 1 else latex(self.operators()[0]),
+                r"\right)"
+            ))
+        except AttributeError:
+            return "".join((
+                r"\left(",
+                latex(self.wrapped),
+                r", \text{with operations}\right)"
+            ))
 
     ## Element generation
     def one(self) -> DRing_WrapperElement:
@@ -2239,7 +2505,7 @@ class DRing_Wrapper(Parent):
             EXAMPLES::
 
                 sage: from dalgebra import *
-                sage: R = DRing(QQ['x'], diff)
+                sage: R = DRing(QQ['x'], [1], types=("derivation",))
                 sage: R.one()
                 1
         '''
@@ -2252,7 +2518,7 @@ class DRing_Wrapper(Parent):
             EXAMPLES::
 
                 sage: from dalgebra import *
-                sage: R = DRing(QQ['x'], diff)
+                sage: R = DRing(QQ['x'], diff, types=("derivation",))
                 sage: R.zero()
                 0
         '''
@@ -2282,8 +2548,8 @@ def is_WrappedDRing(parent: Parent) -> bool:
 ####################################################################################################
 class DFractionFieldElement(FractionFieldElement):
     r'''
-        Class for a generic field of fractions element with d-operations. 
-        
+        Class for a generic field of fractions element with d-operations.
+
         It extends the SageMath class for a field of fractions including the basic operations for a d-ring.
 
         ::NO EXAMPLE::
@@ -2302,7 +2568,7 @@ class DFractionFieldElement(FractionFieldElement):
         d = self.denominator()
         if n.is_unit() or d.is_unit(): # nothing to do
             return
-        
+
         try:
             from sage.arith.misc import GCD
             g = GCD(n,d)
@@ -2341,7 +2607,7 @@ class DFractionFieldElement(FractionFieldElement):
             return tuple(set(self.numerator().variables()).union(set(self.denominator().variables())))
         except AttributeError:
             raise AttributeError("'DFractionFieldElement' object has no attribute 'variables'")
-        
+
     def __hash__(self) -> int:
         r'''Overridden method to compute the hash of a fraction. (::NO EXAMPLE::)'''
         hn, hd = hash(self.numerator()), hash(self.denominator())
@@ -2389,16 +2655,7 @@ class DFractionField(FractionField_generic):
         super().__init__(R, element_class, category)
 
         ## We extend the operators from the base ring
-        self.__operators = []
-        for operator, ttype in zip(R.operators(), R.operator_types()):
-            if ttype == "homomorphism":
-                func = DFractionField_Homomorphism(self, operator)
-            elif ttype == "derivation":
-                func = DFractionField_Derivation(self, operator)
-            elif ttype == "skew":
-                twist = operator.twist # this is necessary to know
-                func = AdditiveMap(self, lambda p : (operator(p.numerator())*p.denominator() - p.numerator()*operator(p.denominator())) / (p.denominator() * twist(p.denominator())))
-            self.__operators.append(func)
+        self.__operators = [DFractionFieldMap(self, operator) for operator in R.operators()]
 
     @staticmethod
     def flatten_fraction_field(field) -> tuple[Parent, bool]:
@@ -2427,7 +2684,7 @@ class DFractionField(FractionField_generic):
         return self.base().operator_types()
 
     def constant_ring(self, operation: int = 0) -> Parent:
-        r'''Return the field of constants for this field of fractions. It always tries to compute the field of fractions 
+        r'''Return the field of constants for this field of fractions. It always tries to compute the field of fractions
         of the base ring. (::NO EXAMPLE::)'''
         try:
             return self.base().constant_ring(operation).fraction_field()
@@ -2476,7 +2733,7 @@ class DFractionField(FractionField_generic):
 ####################################################################################################
 class DRingFunctor(ConstructionFunctor):
     r'''
-        Construction functor for a D-Ring. 
+        Construction functor for a D-Ring.
 
         This functor takes a ring without differential/difference structure and adds it in a very specific way.
 
@@ -2487,10 +2744,10 @@ class DRingFunctor(ConstructionFunctor):
 
         ::NO EXAMPLE::
     '''
-    def __init__(self, operators: Sequence[Morphism], types: Sequence[str]):
+    def __init__(self, operators: Sequence[AdditiveMap | Morphism], types: Sequence[str]):
         if len(operators) != len(types):
             raise ValueError("The length of the operators and types must coincide.")
-        self.__operators = tuple(operators)
+        self.__operators = tuple(el.to_sage() if isinstance(el, AdditiveMap) else el for el in operators)
         self.__types = tuple(types)
         self.rank = 10 # just above PolynomialRing
 
@@ -2508,12 +2765,12 @@ class DRingFunctor(ConstructionFunctor):
     def __eq__(self, other) -> bool:
         r'''Magic method to compare two functors. (::NO EXAMPLE::)'''
         return self.__class__ == other.__class__ and self.__operators == other.__operators and self.__types == other.__types
-    
-    def __ne__(self, other) -> bool: 
+
+    def __ne__(self, other) -> bool:
         r'''Magic method to check inequality two functors. (::NO EXAMPLE::)'''
         return not (self == other)
 
-    def __merge_skews(self, f: SkewMap, g: SkewMap):
+    def __merge_skews(self, f: Morphism, g: Morphism):
         r'''
             Method to merge to skew derivations.
 
@@ -2527,37 +2784,37 @@ class DRingFunctor(ConstructionFunctor):
             2. We check `R` is the domain of `df` or `dg`. Let `S` be the other domain.
             3. We compute `df` and `dg`restricted to `S` by getting its representation over its generators.
             4. We check equality on the two restricted derivations.
-            5. If they coincide, then we return the functor with the corresponding derivation.
+            5. If they coincide, then we return the functor with the derivation over `R` (the big ring).
 
             ::NO EXAMPLE::
         '''
-        Mf, Mg = f.function.parent(), g.function.parent()
+        Mf, Mg = f.parent(), g.parent()
         # we try to merge the base ring of the modules
         R = pushout(Mf.domain(), Mg.domain())
 
         if R == Mf.domain():
             MR = Mf
-            twist = f.twist
-            goal = f.function
+            goal = f
             MS = Mg
         elif R == Mg.domain():
             MR = Mg
-            twist = g.twist
-            goal = g.function
+            goal = g
             MS = Mf
         else:
             raise AssertionError("We can only extend to one parent, no mix between them")
 
-        # we try and cast both derivation into MS
-        df = MS(f.function) if f.function in MS else MS([f.function(v) for v in MS.domain().gens()]) if len(MS.gens()) > 0 else MS()
-        dg = MS(g.function) if g.function in MS else MS([g.function(v) for v in MS.domain().gens()]) if len(MS.gens()) > 0 else MS()
+        tR, tS = MR.twisting_morphism(), MS.twisting_morphism()
+        tR = MR.domain().hom(MR.codomain()) if tR is None else tR
+        tS = MS.domain().hom(MS.codomain()) if tS is None else tS
 
-        if df - dg == 0: # this is the comparison on the restricted derivation
-            if isinstance(f, DerivationMap):
-                return DerivationMap(MR.domain(), goal)
-            else: # general skew case
-                return SkewMap(MR.domain(), twist, goal)
-        return None
+        if self.__merge_homomorphism(tR, tS) is None:
+            return None # the twisting morphisms are not compatible
+
+        # we check the images of all the generators of the smaller domain
+        df = [f(v) for v in MS.domain().gens_dict_recursive().values()]
+        dg = [g(v) for v in MS.domain().gens_dict_recursive().values()]
+
+        return goal if df == dg else None
 
     def __merge_homomorphism(self, f, g):
         r'''Method that merges two homomorphisms to a bigger domain. (::NO EXAMPLE::)'''
@@ -2567,16 +2824,21 @@ class DRingFunctor(ConstructionFunctor):
 
         if R == Mf.domain():
             M = Mf
+            goal = f
+            S = Mg.domain()
         elif R == Mg.domain():
             M = Mg
+            goal = g
+            S = Mf.domain()
         else:
             raise AssertionError("We can only extend to one parent, no mix between them")
 
-        # we try and cast both derivation into M
-        df = M(f) if f in M else M([f(v) for v in M.domain().gens()])
-        dg = M(g) if g in M else M([g(v) for v in M.domain().gens()])
+        # we check the images of all the generators of the smaller domain
+        df = [f(v) for v in S.gens_dict_recursive().values()]
+        dg = [g(v) for v in S.gens_dict_recursive().values()]
 
-        return df if df == dg else None
+        ## If these coincide, the two coincide in their common domain, and we can return the functor with the bigger domain
+        return goal if df == dg else None
 
     def merge(self, other):
         r'''General merging operation between functors (::NO EXAMPLE::)'''
@@ -2608,18 +2870,18 @@ class DRingFunctor(ConstructionFunctor):
                             except (AssertionError, NotImplementedError):
                                 pass
                 else: # we need to add the operator to the final list
-                    new_operators.append(merged)
+                    new_operators.append(operator)
                     new_types.append(ttype)
 
             return DRingFunctor(new_operators, new_types)
         return None # Following definition of merge in ConstructionFunctor
 
     @property
-    def operators(self) -> Sequence[Morphism]: 
+    def operators(self) -> Sequence[Morphism]:
         r'''Property to return the operations that the functor adds. (::NO EXAMPLE::)'''
         return self.__operators
     @property
-    def types(self): 
+    def types(self):
         r'''Property to return the types of the operations that the functor adds. (::NO EXAMPLE::)'''
         return self.__types
 
@@ -2656,7 +2918,8 @@ class DRing_Wrapper_ToPolyRingMorphism(Morphism):
         dict_to_codomain = {str(g): wrapped_codomain(str(g)) for g in self.domain().gens()}
 
         return self.codomain()(element.wrapped(**dict_to_codomain))
-    
+
+
 class DRing_Wrapper_FromPolyRingMorphism(Morphism):
     r'''
         Class for morphism from polynomial rings to wrappers of normal rings.
@@ -2673,6 +2936,7 @@ class DRing_Wrapper_FromPolyRingMorphism(Morphism):
 
         return self.codomain()(element.wrapped(**dict_to_codomain))
 
+
 ####################################################################################################
 ###
 ### DEFINING THE REQUIRED MAPS FOR THIS MODULE
@@ -2684,28 +2948,71 @@ class AdditiveMap(SetMorphism):
 
         ::NO EXAMPLE::
     '''
-    def __init__(self, domain : Parent, function : Callable):
+    def __init__(self, domain : Parent, function : Callable, check: bool = True, **kwds):
         # We create the appropriate Hom set
         hom = domain.Hom(domain, category=_CommutativeAdditiveGroups)
         self.function = function
+        self._as_sage = None
+        self._as_repr = None
+        self._as_latex = None
+        self.__data = kwds
+
         super().__init__(hom, function)
+
+        if check: # only check when necessary
+            assert self._check_property(), "The function provided is not additive."
+
+    def _check_property(self, n: int = 10) -> bool:
+        r'''Method to check the additivity property of the map. (::NO EXAMPLE::)'''
+        for _ in range(n):
+            a, b = self.domain().random_element(), self.domain().random_element()
+            if self(a + b) != self(a) + self(b):
+                return False
+        return True
+
+    def __getattr__(self, attr):
+        r'''Generic wrapping method for methods not by default in the category of ``self`` (::NO EXAMPLE::)'''
+        if attr in self.__data:
+            return self.__data[attr]
+
+        raise AttributeError(f"{self.__class__} object has no attribute {attr}")
 
     def __str__(self) -> str:
         r'''Magic method to represent the additive map. (::NO EXAMPLE::)'''
-        return f"Additive Map [{repr(self)}]\n\t- From: {self.domain()}\n\t- To  : {self.codomain()}"
+        return repr(self)
 
     def __repr__(self) -> str:
         r'''Magic method to represent the additive map. (::NO EXAMPLE::)'''
-        return f"{repr(self.function)}"
+        if self._as_repr is None:
+            try:
+                sage = self.to_sage()
+                if sage is None:
+                    raise ValueError("The method to_sage returned None")
+                self._as_repr = repr(sage)
+            except ValueError:
+                try:
+                    self._as_repr = repr(self.base)
+                except AttributeError:
+                    self._as_repr = repr(self.function)
+        return self._as_repr
 
     def _latex_(self) -> str:
         r'''Magic method to represent the additive map in LaTeX. (::NO EXAMPLE::)'''
-        return latex(self.function)
+        if self._as_latex is None:
+            try:
+                self._as_latex = latex(self.to_sage())
+            except ValueError:
+                try:
+                    self._as_latex = latex(self.base)
+                except AttributeError:
+                    self._as_latex = latex(self.function)
+        return self._as_latex
 
     def __eq__(self, other) -> bool:
         r'''Magic method to compare two additive maps. (::NO EXAMPLE::)'''
         return isinstance(other, AdditiveMap) and self.domain() == other.domain() and self.function == other.function
-    def __ne__(self, other) -> bool: 
+
+    def __ne__(self, other) -> bool:
         r'''Magic method to check inequality two additive maps. (::NO EXAMPLE::)'''
         return not (self == other)
 
@@ -2713,12 +3020,99 @@ class AdditiveMap(SetMorphism):
         r'''Magic method to compute the hash of an additive map. (::NO EXAMPLE::)'''
         return self.function.__hash__()
 
+    def to_sage(self):
+        r'''Method to convert the additive map to a SageMath morphism. (::NO EXAMPLE::)'''
+        if self._as_sage is None:
+            self._as_sage = self._to_sage()
+        return self._as_sage
+
+    def _to_sage(self):
+        r'''Auxiliary method to convert the additive map to a SageMath morphism. (::NO EXAMPLE::)'''
+        return None # by default, we return None
+
+    def is_homomorphism(self) -> bool:
+        r'''Method to check if the additive map is a homomorphism. (::NO EXAMPLE::)'''
+        return False
+
+    def is_skew(self) -> bool:
+        r'''Method to check if the additive map is a skew derivation. (::NO EXAMPLE::)'''
+        return False
+
+    def is_derivation(self) -> bool:
+        r'''Method to check if the additive map is a derivation. (::NO EXAMPLE::)'''
+        return False
+
+
+class RingHomomorphism(AdditiveMap):
+    r'''
+        Class representing a ring homomorphism.
+
+        This is a particular case of additive map where the morphism is multiplicative and sends one to one.
+
+        ::NO EXAMPLE::
+    '''
+    def __init__(self, domain : Parent, function : Callable, check: bool = True, **kwds):
+        super().__init__(domain, function, check=check, **kwds)
+
+    @staticmethod
+    def identity(element: Any) -> Any:
+        r'''Static method to create the identity homomorphism for a ring. (::NO EXAMPLE::)'''
+        return element
+
+    @lru_cache
+    @staticmethod
+    def one(domain: Parent) -> RingHomomorphism:
+        r'''Static method to create the identity homomorphism for a ring. (::NO EXAMPLE::)'''
+        output = RingHomomorphism(domain, RingHomomorphism.identity, check=False)
+        output._as_sage = domain.to_sage().hom(domain.to_sage()) # this is the identity morphism in sage
+        output._as_repr = f"Id"
+        return output
+
+    def _check_property(self, n: int = 10) -> bool:
+        r'''Method to check the properties of a ring homomorphism. (::NO EXAMPLE::)'''
+        if not super()._check_property(n):
+            return False
+
+        if self(self.domain().one()) != self.codomain().one():
+            return False
+
+        for _ in range(n):
+            a, b = self.domain().random_element(), self.domain().random_element()
+            if self(a * b) != self(a) * self(b):
+                return False
+        return True
+
+    def is_homomorphism(self) -> bool:
+        r'''Method to check if the additive map is a homomorphism. (::NO EXAMPLE::)'''
+        return True
+
+    def _to_sage(self):
+        r'''Method to convert the ring homomorphism to a SageMath morphism. (::NO EXAMPLE::)'''
+        domain = self.domain().to_sage()
+
+        func = lambda p : domain(self(self.domain()(p))) # maps up to self.domain(), then apply self and then goes down to the sage domain
+
+        return domain.Hom(domain)(func)
+
+    def forward_derivation(self) -> SkewMap:
+        r'''Method to create a skew derivation from a ring homomorphism. (::NO EXAMPLE::)'''
+        output = SkewMap(self.domain(), lambda x : self(x) - x, twist=self)
+
+        ## We set up several variables so the user understands this object
+        try:
+            output._as_sage = output.domain().to_sage().derivation_module(twist=output.twist.to_sage())(1)
+        except Exception:
+            output._as_repr = f"{repr(self)} - id"
+            output._as_latex = f"{latex(self)} - \\id"
+        output._SkewMap__factor = self.domain().one() # the factor is one even when this is a derivation
+        return output
+
 
 class SkewMap(AdditiveMap):
     r'''
         Class representing a type of additive morphism: a skew-derivation.
 
-        Given `R` a ring, and `\sigma: R \rightarrow R` a ring homomorphism. A skew derivation by `\sigma` 
+        Given `R` a ring, and `\sigma: R \rightarrow R` a ring homomorphism. A skew derivation by `\sigma`
         (or a `\sigma`-derivation) is an additive map `\delta: R \rightarrow R` such that for all `a, b \in R`:
 
         .. MATH::
@@ -2727,33 +3121,125 @@ class SkewMap(AdditiveMap):
 
         ::NO EXAMPLE::
     '''
-    def __init__(self, domain : Parent, twist : Morphism, function : Callable):
-        if isinstance(domain, QuotientRing_generic): # this do not have derivation modules
-            if twist != domain.Hom(domain).one():
-                raise TypeError("The twist for a skew derivation must be the identity homomorphism in a quotient ring.")
+    def __init__(self, domain : Parent, function : Callable, twist : RingHomomorphism = None, check: bool = True, **kwds):
+        if domain not in _DRings:
+            raise TypeError("The domain of a skew derivation must be a d-ring.")
+        if twist is None:
+            twist = RingHomomorphism.one(domain)
+        if twist not in domain.operators_module() or not twist.is_homomorphism():
+            raise TypeError("The twist for a skew derivation must be a homomorphism in the operations module of the domain.")
 
-            I = domain.defining_ideal()
-            der_module = domain.ambient().derivation_module()
-            if function not in der_module:
-                raise TypeError("The function for a skew derivation must be in the corresponding module")
-            elif any(function(p) not in I for p in I.basis):
-                raise TypeError("The function for a skew derivation must be in the ideal generated by the basis of the ideal.")
+        self.twist = twist
+        self.__factor = None
 
-            new_function = lambda p : domain(function(p.lift()))
-        else:
-            # we check the input
-            if twist not in domain.Hom(domain):
-                raise TypeError("The twist for a skew derivation must be an homomorphism.")
-            tw_der_module = domain.derivation_module(twist=twist)
-            if function not in tw_der_module:
-                raise TypeError("The function for a skew derivation must be in the corresponding module")
-            self.twist = twist
-            new_function = function
-        super().__init__(domain, new_function)
+        super().__init__(domain, function, check=check, **kwds)
+
+    def _check_property(self, n: int = 10) -> bool:
+        r'''Method to check the properties of a skew derivation. (::NO EXAMPLE::)'''
+        if not super()._check_property(n):
+            return False
+
+        if self(1) != 0:
+            return False
+
+        for _ in range(n):
+            a, b = self.domain().random_element(), self.domain().random_element()
+            if self(a * b) != self(a) * b + self.twist(a) * self(b):
+                return False
+        return True
+
+    def _to_sage(self):
+        r'''Implementation to transform a Skew Map into a SageMath element (i.e., a derivation in the corresponding twisted derivation module). (::NO EXAMPLE::)'''
+        domain = self.domain().to_sage()
+        twist = self.twist.to_sage()
+        function = lambda p : domain(self(self.domain()(p))) # maps up to self.domain(), then apply self and then goes down to the sage domain
+
+        try:
+            return domain.derivation_module(twist=twist)(function)
+        except NotImplementedError:
+            return None
+
+    def is_skew(self) -> bool:
+        r'''Method to check if the additive map is a skew derivation. (::NO EXAMPLE::)'''
+        return True
+
+    def is_derivation(self) -> bool:
+        r'''Method to check if the additive map is a derivation. (::NO EXAMPLE::)'''
+        return self.twist == RingHomomorphism.one(self.domain())
 
     def __str__(self) -> str:
         r'''Magic method to represent the skew derivation. (::NO EXAMPLE::)'''
         return f"Skew Derivation [{repr(self)}] over (({self.domain()}))"
+
+    def factor(self) -> Element:
+        r'''
+            Property to compute the factor of a skew derivation.
+
+            Given a skew derivation `\delta` with twist `\sigma`, the factor is defined as the element `c` such that:
+
+            .. MATH::
+
+                \delta(a) = c(a - \sigma(a))
+
+            The factor is an element in the domain of the skew derivation and it is unique if it exists. In general,
+            for any skew derivation over a commutative ring, it holds that
+
+            .. MATH::
+
+                \delta(a)(\sigma(b) - b) = \delta(b)(\sigma(a) - a),
+
+            so the factor can be computed from an element `b` such that `\sigma(b) - b` is a unit in the ring. In this case, the factor is given by:
+
+            .. MATH::
+
+                c = \delta(b)(\sigma(b) - b)^{-1}.
+
+            EXAMPLES::
+
+                sage: from dalgebra import *
+                sage: R = DifferentialRing(QQ['x'], diff)
+                sage: d = R.operators()[0]
+                sage: print(d.factor())
+                None
+                sage: R = DRing(QQ['x'], [('x+1', 1)], types=('skew',))
+                sage: d = R.operators()[0]
+                sage: d.factor()
+                1
+                sage: R = DRing(QQ['x'], [('-x', 1)], types=('skew',))
+                Traceback (most recent call last):
+                ...
+                ValueError: Impossible error: the twist seems to be the identity or the factor is outside the base ring.
+                sage: R = DRing(QQ['x'].fraction_field(), [('-x', 1)], types=('skew',))
+                sage: d = R.operators()[0]
+                sage: d.factor()
+                -1/2/x
+
+        '''
+        if self.__factor is None:
+            if self.is_derivation():
+                self.__factor = None
+
+            ## Main strategy: check the generators.
+            ## We look for "base" operators, in order to avoid late constructions
+            ## We do not care if this computation is expensive, since it is only computed once and cached.
+            try:
+                base = self.base
+            except AttributeError:
+                base = None
+
+            if base is None or base.is_derivation() or base.factor() is None: # we need to look to this domain
+                for g in self.domain().gens():
+                    diff = self.twist(g) - g
+                    if diff != 0:
+                        f = self(g) / diff
+                        if f in self.domain():
+                            self.__factor = self.domain()(f)
+                            break
+                else: # If we reached this position, we can not compute the factor: we return None
+                    return None
+            else: # we can work recursively on the base
+                self.__factor = base.factor()
+        return self.__factor
 
 
 class DerivationMap(SkewMap):
@@ -2769,99 +3255,95 @@ class DerivationMap(SkewMap):
 
         ::NO EXAMPLE::
     '''
-    def __init__(self, domain, function : Callable):
-        super().__init__(domain, domain.Hom(domain).one(), function)
+    def __init__(self, domain, function : Callable, check: bool = True, **kwds):
+        if "twist" in kwds:
+            raise TypeError("A derivation can not have a twist. Use a SkewMap instead.")
+        super().__init__(domain, function, check=check, **kwds)
 
     def __str__(self) -> str:
         r'''Magic method to represent the derivation. (::NO EXAMPLE::)'''
         return f"Derivation [{repr(self)}] over (({self.domain()}))"
 
+    @cached_method
+    def factor(self) -> Element:
+        r'''
+            Property to compute the factor of a derivation.
 
-class WrappedMap(AdditiveMap):
-    r'''
-        Class that wraps a map over a wrapped ring. (::NO EXAMPLE::)
-    '''
-    def __init__(self, domain : DRing_Wrapper, function : Morphism):
-        if not isinstance(domain, DRing_Wrapper):
-            raise TypeError("A WrappedMap can only be created for a 'DRing_Wrapper'")
+            See :func:`SkewMap.factor`for more details in the definition of a factor for a Skew derivation.
+            For a derivation map, the factor is undefined, since the twist is the identity.
 
-        if function.domain() != domain.wrapped:
-            raise ValueError(f"The map to be wrapped must have appropriate domain: ({domain.wrapped}) instead of ({function.domain()})")
+            ::NO EXAMPLE::
+        '''
+        return None
 
-        super().__init__(domain, lambda p : domain(function(domain(p).wrapped)))
-        self.function = function
 
-    def __repr__(self) -> str:
-        r'''Magic method to represent the wrapped map. (::NO EXAMPLE::)'''
-        if isinstance(self.function, RingHomomorphism_im_gens):
-            im_gens = {v: im for (v,im) in zip(self.function.domain().gens(), self.function.im_gens())}
-            return f"Hom({im_gens})"
-        elif isinstance(self.function, IdentityMorphism):
-            return "Id"
+def _WrappedCallable(domain : DRing_Wrapper, function : Morphism, argument: DRing_WrapperElement) -> DRing_WrapperElement:
+    r'''Auxiliar method to wrap a morphism to a wrapped ring. (::NO EXAMPLE::)'''
+    return domain(function(domain(argument).wrapped))
+
+
+def WrappedMap(domain : DRing_Wrapper, function : Morphism) -> AdditiveMap:
+    r'''Factory function to create a wrapped map over a wrapped ring. (::NO EXAMPLE::)'''
+    if not isinstance(domain, DRing_Wrapper):
+        raise TypeError("A WrappedMap can only be created for a 'DRing_Wrapper'")
+
+    if isinstance(function, str): # this is the case for a forward derivation.
+        if function != "forward":
+            raise ValueError("The only string accepted for a wrapped map is 'forward' to create a forward derivation.")
+        return RingHomomorphism.one(domain).forward_derivation()
+
+    wrapped_callable = partial(_WrappedCallable, domain, function)
+
+    # We check for the type of morphism, namely "ring homomorphism", "skew derivation" or "derivation"
+    if function in domain.wrapped.Hom(domain.wrapped):
+        output = RingHomomorphism(domain, wrapped_callable, check=False)
+    elif isinstance(function.parent(), RingDerivationModule):
+        if function.parent().twisting_morphism() in (domain.wrapped.Hom(domain.wrapped).one(),None):
+            output = DerivationMap(domain, wrapped_callable, check=False)
         else:
-            return super().__repr__()
+            output = SkewMap(domain, wrapped_callable, twist=WrappedMap(domain, function.parent().twisting_morphism()), check=False)
+    else:
+        raise TypeError("The map to be wrapped must be a derivation, homomorphism or skew derivation.")
 
-    def __str__(self) -> str:
-        r'''Magic method to represent the wrapped map. (::NO EXAMPLE::)'''
-        return f"Wrapped [{repr(self)}] over (({self.domain()}))"
+    output._as_sage = function # we keep the original function for the conversion to sage
 
-    def _latex_(self) -> str:
-        r'''Magic method to represent the wrapped map in LaTeX format. (::NO EXAMPLE::)'''
-        if isinstance(self.function, RingHomomorphism_im_gens):
-            im_gens = {v: im for (v,im) in zip(self.function.domain().gens(), self.function.im_gens())}
-            return r"\sigma\left(" + r", ".join(f"{latex(v)} \\mapsto {latex(im)}" for (v,im) in im_gens.items()) + r"\right)"
-        elif isinstance(self.function, IdentityMorphism):
-            return r"\text{id}"
-        return super()._latex_()
+    return output
 
 
-### SPECIAL MORPHISM FOR DFractionField
-class DFractionField_Derivation(AdditiveMap):
-    r'''Special derivation map for fields of fractions (see :class:`DerivationMap`) (::NO EXAMPLE::)'''
-    def __init__(self, domain: DFractionField, operator: AdditiveMap):
-        if not isinstance(domain, DFractionField):
-            raise TypeError("A DFractionFieldMap can only be created for a 'DFractionField'")
+def DFractionFieldMap(domain : DFractionField, operator : AdditiveMap) -> AdditiveMap:
+    r'''Factory function to create a map over a field of fractions. (::NO EXAMPLE::)'''
+    if not isinstance(domain, DFractionField):
+        raise TypeError("A DFractionFieldMap can only be created for a 'DFractionField'")
 
-        if operator.domain() != domain.base():  # we check the domain of the operator
-            raise ValueError(f"The map to be wrapped must have appropriate domain: ({domain.base()}) instead of ({operator.domain()})")
+    if operator.domain() != domain.base():  # we check the domain of the operator
+        raise ValueError(f"The map to be wrapped must have appropriate domain: ({domain.base()}) instead of ({operator.domain()})")
 
-        def __extended_method(element):
-            r'''Auxiliary method that extends the derivation into the field of fractions (::NO EXAMPLE::)'''
+    if operator.is_skew():
+        twist = operator.twist
+
+        def __dfraction_field_skew(element: DFractionFieldElement):
+            r'''Auxiliar method to extend a skew derivation to the field of fractions. (::NO EXAMPLE::)'''
             num, den = element.numerator(), element.denominator()
-            assert all(el.parent() is domain.base() for el in (num, den)), "The elements must be in the base ring"
-            dnum, dden = operator(num), operator(den)
-            return (dnum*den - num*dden) / den**2
+            dnum = operator(num)*den - operator(den)*num
+            dden = twist(den)*den
 
-        super().__init__(domain, __extended_method)
-        self.__operator = operator
-
-    def __str__(self) -> str:
-        r'''Magic method to represent the derivation map. (::NO EXAMPLE::)'''
-        return f"Der. Extension to DFractionField for {self.__operator}"
-
-
-class DFractionField_Homomorphism(AdditiveMap):
-    r'''Special homomorphism map for fields of fractions (see :class:`AdditiveMap`) (::NO EXAMPLE::)'''
-    def __init__(self, domain: DFractionField, operator: AdditiveMap):
-        if not isinstance(domain, DFractionField):
-            raise TypeError("A DFractionFieldMap can only be created for a 'DFractionField'")
-
-        if operator.domain() != domain.base():  # we check the domain of the operator
-            raise ValueError(f"The map to be wrapped must have appropriate domain: ({domain.base()}) instead of ({operator.domain()})")
-
-        def __extended_method(element):
-            r'''Auxiliary method that extends the homomorphism into the field of fractions (::NO EXAMPLE::)'''
-            num, den = element.numerator(), element.denominator()
-            assert all(el.parent() is domain.base() for el in (num, den)), "The elements must be in the base ring"
-            dnum, dden = operator(num), operator(den)
             return dnum / dden
 
-        super().__init__(domain, __extended_method)
-        self.__operator = operator
+        if operator.is_derivation():
+            return DerivationMap(domain, __dfraction_field_skew, base=operator, check=False)
+        else:
+            return SkewMap(domain, __dfraction_field_skew, twist=DFractionFieldMap(domain, twist), base=operator, check=False)
+    elif operator.is_homomorphism():
+        def __dfraction_field_hom(element: DFractionFieldElement):
+            r'''Auxiliar method to extend a homomorphism to the field of fractions. (::NO EXAMPLE::)'''
+            num, den = element.numerator(), element.denominator()
+            dnum = operator(num)
+            dden = operator(den)
 
-    def __str__(self) -> str:
-        r'''Magic method to represent the homomorphism map. (::NO EXAMPLE::)'''
-        return f"Hom. Extension to DFractionField for {self.__operator}"
+            return dnum / dden
+        return RingHomomorphism(domain, __dfraction_field_hom, base=operator, check=False)
+    else:
+        raise TypeError("The map to be wrapped must be a derivation, homomorphism or skew derivation.")
 
 
 ### SPECIAL ERRORS FOR THIS MODULE
