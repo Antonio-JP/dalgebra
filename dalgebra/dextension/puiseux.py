@@ -946,6 +946,16 @@ class PuiseuxSeries_Element(Element):
             EXAMPLES::
 
                 sage: from dalgebra import *
+                sage: R = PuiseuxSeries(QQ, 'x')
+                sage: x = R.gen()
+
+            Polynomial-type examples::
+
+                sage: f = x**2 + 2*x + 1
+                sage: f.equation()
+                -2 + u_gen_2
+                sage: f = x**(1/2) + x**(3/2)
+                sage: f.equation()
 
             TODO (series): add examples
         '''
@@ -953,9 +963,9 @@ class PuiseuxSeries_Element(Element):
             return 0
         
         if self.type() == self.TYPES.polynomial:
+            from ..dpolynomial.dpolynomial import DifferentialPolynomialRing, DPolynomial_Base2BaseMorphism
+            from sage.functions.other import factorial 
             if self.ramification() == 1 and self.order() >= 0:
-                from ..dpolynomial.dpolynomial import DifferentialPolynomialRing
-                from sage.functions.other import factorial 
                 DR = DifferentialPolynomialRing(self.parent().constant_ring(), "u_gen")
                 u = DR.gens()[0]
 
@@ -969,17 +979,38 @@ class PuiseuxSeries_Element(Element):
                 ## `u[deg(f)*e + n] - coeff*factorial(deg(f)*e + n) = 0` where `coeff` is the coefficient of the highest degree term.
                 poly_equ = u[(self.degree() + self.order())*self.ramification()] - self[self.degree()]*factorial((self.degree() + self.order())*self.ramification())
 
-                ## Now we compute the equation for f(x^e) 
+                ## Now we compute the equation for g(x) = f(x^e) 
                 rat_equ = poly_equ(**{u.variable_name(): t**(self.ramification()*self.order())*u[0]})
+                rat_equ_vars = [str(el) for el in rat_equ.variables()]
 
-                ## Finally we compute the equation for f(x)
-                equ = self.equation_from_inner_power(rat_equ, self.ramification())
-
-                ## We now map every `t` to `t^{1/e}` to get the final equation
+                ## rat_equ(g(x)) = 0
+                ## Hence, for the equation of f(x), we need to map `t` to `t^{1/e}`. This implies a small modification in the equation,
+                ## since when g'(x) appears, we need to substitute by g'(x) = e*x^{e-1}*f'(x^e).
+                ## In general, using Faa di Bruno's formula, we get that 
+                # `g^{(n)}(x) = \sum_{k=1}^n f^{(k)}(x^e) * a(n,k) * x^{k/e - n}` where `a(n,k)` are some constants.
+                ## Finally, when we substitute `x` by `x^{1/e}` we get terms from the `rat_equ` (where we simply change `x` by
+                ## the ramified variable), `f^{(k)}(x^e) --> f^{(k)}(x)` and `x^{k/e - n} --> x^{k - e*n}`.
                 DR_e = DifferentialPolynomialRing(self.parent().dpoly_ring(self.ramification()), "u_gen")
                 u_e = DR_e.gens()[0]
                 t_e = DR_e.base().gens()[0]
-                equ = equ(**{t: t_e**(1/self.ramification()), u.variable_name(): u_e[0]})
+                morph = DPolynomial_Base2BaseMorphism(DR, DR_e, DR.base().hom([t_e]))
+
+                from sage.combinat.combinat import bell_polynomial
+                from sage.symbolic.ring import SR 
+                X,N = SR.var('X,N')
+                bell_dict = lambda n,k : {f'x{i}' : (X**N).derivative(X,i+1) for i in range(n-k+1)}
+                bell_coeff = lambda n,k,e : bell_polynomial(n,k)(**bell_dict(n,k))(X=1,N=e) # this is a(n,k)
+                ## Adding images for derivatives of the main variable
+                images = {
+                    str(u[i]) : sum(
+                        DR_e(bell_coeff(i,k,1/self.ramification()))*u_e[k]*t_e**(k-self.ramification()*i) 
+                        for k in range(1, i+1)) 
+                    for i in range(1,rat_equ.order()+1)
+                }
+                images[str(u[0])] = u_e[0]
+                images = {k : v for k,v in images.items() if k in rat_equ_vars} # we keep only those that appear
+
+                equ = DR_e(morph(rat_equ).as_polynomial()(**images))
                 return equ
         elif self.type() == self.TYPES.rational:
             try:
@@ -1091,19 +1122,6 @@ class PuiseuxSeries_Element(Element):
         red_system = system.eliminate_variables()
 
         return red_system[0] if len(red_system) > 0 else None
-
-    @staticmethod
-    def equation_from_inner_power(equ, power: int):
-        r'''
-            Computes the differential equation for a function `f(x)` given a differential equation for `f(x^e)` where `e` is a natural number.
-
-            EXAMPLES::
-        '''
-        raise NotImplementedError("[equation_from_inner_power] Computing the differential equation for f(x) given a differential equation for f(x^e) is not yet implemented.")
-        
-            
-
-
 
     @cached_method
     def equation_map(self):
