@@ -109,7 +109,7 @@ Once installed, the full functionality of the package can be used after importin
 **Dependencies**
 -----------------------------------------
 
-This package has been developed on top of `SageMath`_ and currently has no other dependency. 
+This package has been developed on top of `SageMath`_ and currently has no other dependency.
 
 **Package under active development**
 -----------------------------------------
