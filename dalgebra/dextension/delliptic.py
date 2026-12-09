@@ -767,17 +767,6 @@ class DElliptic_Field(Parent):
         logger.warning(f"Method constant_ring() not properly implemented for D-Extensions.")
         return self.base().constant_ring()
 
-    def linear_operator_ring(self) -> DElliptic_Field:
-        r'''
-            Overridden method from :func:`~DRings.ParentMethods.linear_operator_ring`.
-
-            This method builds the ring of linear operators on the base ring. It only works when the
-            ring of operator polynomials only have one variable.
-
-            ::NO EXAMPLE::
-        '''
-        raise NotImplementedError(f"Ring of linear operators not yet implemented for D-Extensions")
-
     def inverse_operation(self, element: DElliptic_Element, operation: int = 0) -> DElliptic_Element:
         r'''DRing method to compute the symbolic integral of an element. Not implemented in general (::NO EXAMPLE::)'''
         raise NotImplementedError(f"The integration in these fields is not yet implemented")

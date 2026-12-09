@@ -109,11 +109,7 @@ Once installed, the full functionality of the package can be used after importin
 **Dependencies**
 -----------------------------------------
 
-This package has been developed on top of `SageMath`_ and currently has no other dependency. However, there are related packages
-available online that will be connected in future versions:
-
-* :git:`mkauers/ore_algebra`: developed by `M. Kauers <http://www.kauers.de/>`_ and `M. Mezzarobba <http://marc.mezzarobba.net/>`_.
-* :git:`Antonio-JP/dd_functions`: developed by `A. Jiménez-Pastor <https://scholar.google.com/citations?user=1gq-jy4AAAAJ&hl=es>`_.
+This package has been developed on top of `SageMath`_ and currently has no other dependency.
 
 **Package under active development**
 -----------------------------------------
