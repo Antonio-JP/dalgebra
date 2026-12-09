@@ -111,8 +111,6 @@ Once installed, the full functionality of the package can be used after importin
 
 This package has been developed on top of `SageMath`_ and currently has no other dependency. 
 
-* :git:`Antonio-JP/dd_functions`: developed by `A. Jiménez-Pastor <https://scholar.google.com/citations?user=1gq-jy4AAAAJ&hl=es>`_.
-
 **Package under active development**
 -----------------------------------------
 
