@@ -568,6 +568,14 @@ class PseudoDOperator(Element):
         else:
             return True
 
+    def __call__(self, element) -> Element:
+        if not self.is_finite():
+            raise ValueError(f"Pseudo-differential operator {self} is not finite, hence it can not be applied to an element.")
+        result = self.parent().base().zero()
+        for k in range(self.__min_coeff, self.order() + 1):
+            result += self[k] * element.derivative(times=k) if k >= 0 else self[k] * element.integrate(times=-k)
+            return result
+
     ###################################################################################
     @CheckBound
     def __repr__(self, *, bound: int | None = None) -> str:
@@ -872,7 +880,11 @@ class PseudoDOperator_Ring(Parent):
 
             ::NO EXAMPLE::
         '''
-        raise NotImplementedError("The random element method is not implemented for pseudo-differential operators.")
+        if up_bound < lower_bound:
+            return self.zero()
+        else:
+            D = self.gen()
+            return sum(self.base().random_element(*args, **kwds) * D**i for i in range(lower_bound, up_bound + 1))
 
     #################################################
     ### Method from DRing category
